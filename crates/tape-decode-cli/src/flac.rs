@@ -217,3 +217,17 @@ impl SampleSource for FlacSource {
         self.skip_to(sample)
     }
 }
+
+/// The RF capture rate in MHz a FLAC file's STREAMINFO states, if it has one.
+/// FLAC cannot store RF rates directly, so captures record kHz as Hz
+/// (40 MHz is written as 40000 Hz).
+pub fn probe_rf_rate_mhz(path: &std::path::Path) -> Option<f64> {
+    use std::io::Read as _;
+    let mut head = [0u8; 21];
+    std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
+    if &head[..4] != b"fLaC" || head[4] & 0x7f != 0 {
+        return None;
+    }
+    let rate = (u32::from(head[18]) << 12) | (u32::from(head[19]) << 4) | u32::from(head[20] >> 4);
+    (rate > 0).then(|| f64::from(rate) / 1000.0)
+}

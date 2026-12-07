@@ -381,7 +381,7 @@ pub fn run_cli() -> Result<()> {
     }
 }
 
-fn run_decode(cli: DecodeArgs) -> Result<()> {
+fn run_decode(mut cli: DecodeArgs) -> Result<()> {
     let filter = if cli.debug { "debug" } else { "info" };
     let _ = tracing_subscriber::fmt()
         .with_writer(io::stderr)
@@ -389,6 +389,23 @@ fn run_decode(cli: DecodeArgs) -> Result<()> {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| filter.into()),
         )
         .try_init();
+
+    // A FLAC capture states its RF rate (in kHz-as-Hz) in its header: use it
+    // when --frequency is absent, and say so when the two disagree.
+    if matches!(cli.input_format, CliSampleFormat::Flac) && cli.infile.as_os_str() != "-" {
+        if let Some(header_mhz) = crate::flac::probe_rf_rate_mhz(&cli.infile) {
+            match cli.frequency {
+                None => {
+                    tracing::info!("RF sample rate {header_mhz} MHz taken from the FLAC header");
+                    cli.frequency = Some(header_mhz);
+                }
+                Some(given) if (given - header_mhz).abs() > 1e-6 => tracing::warn!(
+                    "--frequency {given} MHz differs from the FLAC header's {header_mhz} MHz"
+                ),
+                Some(_) => {}
+            }
+        }
+    }
 
     let profile = match (cli.profile.as_deref(), cli.profile_file.as_deref()) {
         (Some(name), None) => load_profile(name)?,
