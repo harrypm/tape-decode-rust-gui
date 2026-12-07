@@ -525,7 +525,7 @@ impl DecoderSpec {
                 video_rf_filter =
                     multiply(&video_rf_filter, &abs_complex(audio_fm_notch_filter));
             } else {
-                bail!("Requested audio notch even though the format does not have audio channels specified!");
+                tracing::warn!("FM audio notch skipped: the format has no FM audio channels");
             }
         }
 
