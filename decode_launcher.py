@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+import decode_update
+from decode_version import VERSION
 from decode_runtime import (
     MICROARCH_AUTO,
     MICROARCH_LEVELS,
@@ -33,7 +35,7 @@ isolate_qt_environment()
 
 try:
     from PyQt6.QtCore import QFileInfo, Qt, QTimer, QUrl, pyqtSignal
-    from PyQt6.QtGui import QColor, QIcon, QPalette
+    from PyQt6.QtGui import QColor, QDesktopServices, QIcon, QPalette
     from PyQt6.QtWidgets import (
         QApplication,
         QCheckBox,
@@ -439,11 +441,34 @@ class FileDropLineEdit(QLineEdit):
         super().dropEvent(event)
 
 
+# (label, --ire0-adjust value or "" for off). Stock: back porch.
+IRE0_ADJUST_OPTIONS = [
+    ("Off", ""),
+    ("Back porch", "backporch"),
+    ("H-sync", "hsync"),
+    ("Back porch + H-sync", "backporch,hsync"),
+]
+IRE0_ADJUST_DEFAULT_INDEX = 1
+
+# (label, --fm-audio-notch Q or None to leave to the profile). Stock: Q 1.
+FM_AUDIO_NOTCH_OPTIONS = [
+    ("Profile default", None),
+    ("Off (0)", "0"),
+    ("1 (wide)", "1"),
+    ("2", "2"),
+    ("4", "4"),
+    ("8 (narrow)", "8"),
+]
+FM_AUDIO_NOTCH_DEFAULT_INDEX = 2
+
+
 class DecodeLauncherWindow(QWidget):
+    _update_result = pyqtSignal(bool, object, str)
+
     def __init__(self):
         super().__init__()
         self._tools = TOOLS
-        self.setWindowTitle("Decode Launcher")
+        self._update_result.connect(self._on_update_result)
         self.resize(860, 360)
 
         self.tool_combo = QComboBox()
@@ -471,7 +496,8 @@ class DecodeLauncherWindow(QWidget):
         self.profile_file_edit.setPlaceholderText("Drop profile JSON file here")
         self.profile_file_browse_button = QPushButton("Profile JSON…")
 
-        self.frequency_edit = QLineEdit("40")
+        self.frequency_edit = QLineEdit("")
+        self.frequency_edit.setPlaceholderText("auto: FLAC header, else 40 (MHz)")
         self.input_format_combo = QComboBox()
         self.input_format_combo.addItems(INPUT_FORMATS)
         self.input_format_combo.setCurrentText("flac")
@@ -505,8 +531,21 @@ class DecodeLauncherWindow(QWidget):
         self.include_chroma_check.setChecked(True)
         self.include_metadata_check = QCheckBox("Write metadata output (.tbc.json)")
         self.include_metadata_check.setChecked(True)
-        self.ire0_adjust_check = QCheckBox("Adjust RF IRE0 (--ire0-adjust)")
-        self.ire0_adjust_check.setChecked(True)
+        self.ire0_adjust_combo = QComboBox()
+        for ui_label, _value in IRE0_ADJUST_OPTIONS:
+            self.ire0_adjust_combo.addItem(ui_label)
+        self.ire0_adjust_combo.setCurrentIndex(IRE0_ADJUST_DEFAULT_INDEX)
+        self.ire0_adjust_combo.setToolTip("RF IRE0 level adjustment (--ire0-adjust).")
+        self.fm_notch_combo = QComboBox()
+        for ui_label, _value in FM_AUDIO_NOTCH_OPTIONS:
+            self.fm_notch_combo.addItem(ui_label)
+        self.fm_notch_combo.setCurrentIndex(FM_AUDIO_NOTCH_DEFAULT_INDEX)
+        self.fm_notch_combo.setToolTip(
+            "Notch the FM audio carriers out of the video RF (--fm-audio-notch Q).\n"
+            "Higher Q = narrower notch. Needs a profile with FM audio channels."
+        )
+        self.chroma_track_phase_check = QCheckBox("Detect chroma track phase (--detect-chroma-track-phase)")
+        self.chroma_track_phase_check.setChecked(True)
         self.subdeemp_check = QCheckBox("Enable sub-deemphasis (--subdeemp)")
         self.subdeemp_check.setChecked(True)
 
@@ -519,6 +558,7 @@ class DecodeLauncherWindow(QWidget):
 
         self.launch_button = QPushButton("Launch selected tool")
         self.launch_tbc_tools_button = QPushButton("Launch tbc-tools / ld-analyse")
+        self.update_button = QPushButton("Check for updates")
         self.close_button = QPushButton("Close")
 
         self._output_manually_set = False
@@ -589,21 +629,33 @@ class DecodeLauncherWindow(QWidget):
         launch_layout.addWidget(self.include_chroma_check, 9, 0, 1, 2)
         launch_layout.addWidget(self.include_metadata_check, 10, 2, 1, 2)
         launch_layout.addWidget(self.overwrite_check, 11, 0, 1, 2)
-        launch_layout.addWidget(self.ire0_adjust_check, 11, 2, 1, 2)
+        ire0_row = QHBoxLayout()
+        ire0_row.setContentsMargins(0, 0, 0, 0)
+        ire0_row.addWidget(QLabel("IRE0 adjust"))
+        ire0_row.addWidget(self.ire0_adjust_combo, 1)
+        launch_layout.addLayout(ire0_row, 11, 2, 1, 2)
         launch_layout.addWidget(self.debug_check, 12, 0, 1, 2)
         launch_layout.addWidget(self.subdeemp_check, 12, 2, 1, 2)
 
-        launch_layout.addWidget(QLabel("Extra arguments"), 13, 0)
-        launch_layout.addWidget(self.extra_args_edit, 13, 1, 1, 3)
+        launch_layout.addWidget(self.chroma_track_phase_check, 13, 0, 1, 2)
+        notch_row = QHBoxLayout()
+        notch_row.setContentsMargins(0, 0, 0, 0)
+        notch_row.addWidget(QLabel("FM audio notch Q"))
+        notch_row.addWidget(self.fm_notch_combo, 1)
+        launch_layout.addLayout(notch_row, 13, 2, 1, 2)
 
-        launch_layout.addWidget(QLabel("Terminal preview"), 14, 0)
-        launch_layout.addWidget(self.command_preview, 14, 1, 1, 3)
+        launch_layout.addWidget(QLabel("Extra arguments"), 14, 0)
+        launch_layout.addWidget(self.extra_args_edit, 14, 1, 1, 3)
+
+        launch_layout.addWidget(QLabel("Terminal preview"), 15, 0)
+        launch_layout.addWidget(self.command_preview, 15, 1, 1, 3)
 
         launch_layout.addWidget(self.note_label, 15, 0, 1, 4)
 
         action_row = QHBoxLayout()
         action_row.addWidget(self.launch_button)
         action_row.addWidget(self.launch_tbc_tools_button)
+        action_row.addWidget(self.update_button)
         action_row.addWidget(self.close_button)
 
         root.addWidget(launch_group)
@@ -629,7 +681,9 @@ class DecodeLauncherWindow(QWidget):
         self.mt_distance_size_spin.valueChanged.connect(self._refresh_tool_state)
         self.include_chroma_check.toggled.connect(self._refresh_tool_state)
         self.include_metadata_check.toggled.connect(self._refresh_tool_state)
-        self.ire0_adjust_check.toggled.connect(self._refresh_tool_state)
+        self.ire0_adjust_combo.currentIndexChanged.connect(self._refresh_tool_state)
+        self.fm_notch_combo.currentIndexChanged.connect(self._refresh_tool_state)
+        self.chroma_track_phase_check.toggled.connect(self._refresh_tool_state)
         self.overwrite_check.toggled.connect(self._refresh_tool_state)
         self.debug_check.toggled.connect(self._refresh_tool_state)
         self.subdeemp_check.toggled.connect(self._refresh_tool_state)
@@ -644,6 +698,10 @@ class DecodeLauncherWindow(QWidget):
         self.launch_button.clicked.connect(self._launch_selected_tool)
         self.launch_tbc_tools_button.clicked.connect(self._launch_tbc_tools)
         self.close_button.clicked.connect(self.close)
+        self.update_button.clicked.connect(lambda: self._check_updates(interactive=True))
+        self.setWindowTitle(f"Decode Launcher {VERSION}")
+        if not os.environ.get("DECODE_RUST_GUI_NO_UPDATE_CHECK"):
+            QTimer.singleShot(1500, lambda: self._check_updates(interactive=False))
 
     def _selected_tool(self) -> ToolSpec:
         return self._tools[self.tool_combo.currentIndex()]
@@ -677,6 +735,40 @@ class DecodeLauncherWindow(QWidget):
         self._schedule_composite_check()
         self._refresh_tool_state()
 
+    def _check_updates(self, *, interactive: bool) -> None:
+        """Query the latest GitHub release off the UI thread. Interactive
+        checks report every outcome; the startup check only reports a newer
+        release."""
+        import threading
+
+        def work() -> None:
+            try:
+                result = decode_update.update_available()
+                error = ""
+            except Exception as exc:  # network failure must never disturb the UI
+                result, error = None, str(exc)
+            self._update_result.emit(interactive, result, error)
+
+        self.update_button.setEnabled(False)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_update_result(self, interactive: bool, result: object, error: str) -> None:
+        self.update_button.setEnabled(True)
+        if result:
+            tag, url = result
+            box = QMessageBox.question(
+                self,
+                "Update available",
+                f"{tag} is available (you have {VERSION}).\n\nOpen the download page?",
+            )
+            if box == QMessageBox.StandardButton.Yes:
+                QDesktopServices.openUrl(QUrl(url))
+        elif interactive:
+            if error:
+                QMessageBox.warning(self, "Update check failed", error)
+            else:
+                QMessageBox.information(self, "Up to date", f"Version {VERSION} is the latest release.")
+
     def _refresh_tool_state(self) -> None:
         tool = self._selected_tool()
         decode_selected = tool.subcommand == "decode"
@@ -693,7 +785,9 @@ class DecodeLauncherWindow(QWidget):
             self.threads_spin,
             self.mt_distance_size_spin,
             self.include_metadata_check,
-            self.ire0_adjust_check,
+            self.ire0_adjust_combo,
+            self.fm_notch_combo,
+            self.chroma_track_phase_check,
             self.overwrite_check,
             self.debug_check,
             self.subdeemp_check,
@@ -855,8 +949,14 @@ class DecodeLauncherWindow(QWidget):
 
         if self.overwrite_check.isChecked():
             args.append("--overwrite")
-        if self.ire0_adjust_check.isChecked():
-            args.append("--ire0-adjust")
+        ire0_value = IRE0_ADJUST_OPTIONS[self.ire0_adjust_combo.currentIndex()][1]
+        if ire0_value:
+            args += ["--ire0-adjust", ire0_value]
+        notch_value = FM_AUDIO_NOTCH_OPTIONS[self.fm_notch_combo.currentIndex()][1]
+        if notch_value is not None:
+            args += ["--fm-audio-notch", notch_value]
+        if self.chroma_track_phase_check.isChecked():
+            args.append("--detect-chroma-track-phase")
         if self.debug_check.isChecked():
             args.append("--debug")
         if self.subdeemp_check.isChecked():
