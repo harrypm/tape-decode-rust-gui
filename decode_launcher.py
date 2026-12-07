@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+import decode_detect
 import decode_update
 from decode_version import VERSION
 from decode_runtime import (
@@ -492,6 +493,12 @@ class DecodeLauncherWindow(QWidget):
         self.refresh_profiles_button = QPushButton("Refresh profiles")
 
         self.use_profile_file_check = QCheckBox("Use profile JSON file")
+        self.detect_from_name_check = QCheckBox("Detect profile/format from file name")
+        self.detect_from_name_check.setChecked(True)
+        self.detect_from_name_check.setToolTip(
+            "Pick the profile (system, format, speed), input format and sample rate\n"
+            "from the input file name, e.g. VHS_NTSC_LP_Tape_02.flac -> NTSC_VHS_LP."
+        )
         self.profile_file_edit = FileDropLineEdit(suffix_filter={".json"})
         self.profile_file_edit.setPlaceholderText("Drop profile JSON file here")
         self.profile_file_browse_button = QPushButton("Profile JSON…")
@@ -562,6 +569,10 @@ class DecodeLauncherWindow(QWidget):
         self.close_button = QPushButton("Close")
 
         self._output_manually_set = False
+        # Frequency text last filled in from a file name, so a later input can
+        # replace it without overwriting a value the user typed.
+        self._auto_frequency = ""
+        self._detect_note = ""
 
         # Composite (CVBS) profile detection state: whether the currently
         # selected profile decodes the whole composite into the luma output
@@ -606,7 +617,8 @@ class DecodeLauncherWindow(QWidget):
         launch_layout.addWidget(self.profile_combo, 3, 1, 1, 2)
         launch_layout.addWidget(self.refresh_profiles_button, 3, 3)
 
-        launch_layout.addWidget(self.use_profile_file_check, 4, 0, 1, 4)
+        launch_layout.addWidget(self.use_profile_file_check, 4, 0, 1, 2)
+        launch_layout.addWidget(self.detect_from_name_check, 4, 2, 1, 2)
 
         launch_layout.addWidget(QLabel("Profile file"), 5, 0)
         launch_layout.addWidget(self.profile_file_edit, 5, 1, 1, 2)
@@ -683,6 +695,9 @@ class DecodeLauncherWindow(QWidget):
         self.ire0_adjust_combo.currentIndexChanged.connect(self._refresh_tool_state)
         self.fm_notch_combo.currentIndexChanged.connect(self._refresh_tool_state)
         self.chroma_track_phase_check.toggled.connect(self._refresh_tool_state)
+        self.detect_from_name_check.toggled.connect(
+            lambda _checked: self._on_input_changed(self.input_edit.text())
+        )
         self.overwrite_check.toggled.connect(self._refresh_tool_state)
         self.debug_check.toggled.connect(self._refresh_tool_state)
         self.subdeemp_check.toggled.connect(self._refresh_tool_state)
@@ -791,6 +806,7 @@ class DecodeLauncherWindow(QWidget):
             self.debug_check,
             self.subdeemp_check,
             self.use_profile_file_check,
+            self.detect_from_name_check,
             self.refresh_profiles_button,
         ):
             widget.setEnabled(decode_selected)
@@ -813,6 +829,8 @@ class DecodeLauncherWindow(QWidget):
                 ".tbc contains the full composite signal, so no separate "
                 "_chroma.tbc is written."
             )
+        if decode_selected and self._detect_note:
+            note = f"{note}\n{self._detect_note}" if note else self._detect_note
         self.note_label.setText(note)
 
     def _apply_chroma_check_state(self, decode_selected: bool, composite: bool) -> None:
@@ -893,7 +911,33 @@ class DecodeLauncherWindow(QWidget):
     def _on_input_changed(self, value: str) -> None:
         if not self._output_manually_set:
             self.output_edit.setText(self._infer_default_output_base(value))
+        self._apply_name_detection(value)
         self._refresh_tool_state()
+
+    def _apply_name_detection(self, value: str) -> None:
+        self._detect_note = ""
+        if not value.strip() or not self.detect_from_name_check.isChecked():
+            return
+        profiles = [self.profile_combo.itemText(i) for i in range(self.profile_combo.count())]
+        found = decode_detect.detect(value, profiles, self.profile_combo.currentText().strip())
+        applied: list[str] = []
+        if found.profile and not self.use_profile_file_check.isChecked():
+            if found.profile != self.profile_combo.currentText().strip():
+                self.profile_combo.setCurrentText(found.profile)
+            applied.append(f"profile {found.profile}")
+        if found.input_format and self.input_format_combo.findText(found.input_format) >= 0:
+            self.input_format_combo.setCurrentText(found.input_format)
+            applied.append(f"input format {found.input_format}")
+        current_freq = self.frequency_edit.text().strip()
+        if found.frequency_mhz and current_freq in ("", self._auto_frequency):
+            self.frequency_edit.setText(found.frequency_mhz)
+            self._auto_frequency = found.frequency_mhz
+            applied.append(f"{found.frequency_mhz} MHz")
+        elif not found.frequency_mhz and current_freq and current_freq == self._auto_frequency:
+            self.frequency_edit.clear()
+            self._auto_frequency = ""
+        if applied:
+            self._detect_note = "Detected from file name: " + ", ".join(applied) + "."
 
     def _on_output_edited(self, value: str) -> None:
         self._output_manually_set = bool(value.strip())

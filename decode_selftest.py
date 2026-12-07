@@ -122,6 +122,17 @@ def run_selftest() -> int:
     except Exception as exc:  # noqa: BLE001
         failures.append(f"CVBS profile detection: {exc}")
 
+    # 5) File-name detection against the bundled profiles, and the update module.
+    try:
+        import decode_update  # noqa: F401
+        from decode_detect import detect
+
+        found = detect("VHS_NTSC_LP_Tape_02_20msps.flac", profiles or [])
+        if (found.profile, found.input_format, found.frequency_mhz) != ("NTSC_VHS_LP", "flac", "20"):
+            failures.append(f"file-name detection: unexpected {found}")
+    except Exception as exc:  # noqa: BLE001
+        failures.append(f"file-name detection: {exc}")
+
     if failures:
         for item in failures:
             print(f"SELFTEST FAIL: {item}", file=sys.stderr)

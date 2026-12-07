@@ -125,6 +125,8 @@ def main() -> None:
         "--hidden-import",
         "decode_selftest",
         "--hidden-import",
+        "decode_detect",
+        "--hidden-import",
         "decode_update",
         "--hidden-import",
         "decode_version",
