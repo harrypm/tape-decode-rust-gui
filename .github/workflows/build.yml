@@ -62,6 +62,7 @@ jobs:
           fi
           VERSION="${VERSION#v}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          printf 'VERSION = "%s"\n' "${VERSION}" > decode_version.py
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -279,11 +280,28 @@ jobs:
             $zip.Dispose()
           }
 
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          $Version = '${{ steps.version.outputs.version }}'
+          $Iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $Iscc) {
+            choco install innosetup -y --no-progress
+            $Iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          # The EXE was renamed for the ZIP; the installer wants the original name.
+          $Exe = Get-ChildItem dist -Filter "decode-rust-gui-windows_*.exe" | Select-Object -First 1
+          & $Iscc "/DAppVersion=$Version" "/DArch=${{ matrix.artifact_suffix }}" "/DSourceExe=$($Exe.FullName)" "/DOutDir=$PWD" resources\windows\decode-rust-gui.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "decode-rust-gui-windows_${Version}_${{ matrix.artifact_suffix }}_setup.exe")) { Write-Error "installer not produced"; exit 1 }
+
       - name: Upload Windows ZIP
         uses: actions/upload-artifact@v7
         with:
           name: decode-rust-gui-windows-${{ matrix.arch }}
-          path: decode-rust-gui-windows_*_${{ matrix.artifact_suffix }}.zip
+          path: |
+            decode-rust-gui-windows_*_${{ matrix.artifact_suffix }}.zip
+            decode-rust-gui-windows_*_${{ matrix.artifact_suffix }}_setup.exe
           if-no-files-found: error
 
   linux-decode:
@@ -325,6 +343,7 @@ jobs:
           fi
           VERSION="${VERSION#v}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          printf 'VERSION = "%s"\n' "${VERSION}" > decode_version.py
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -502,12 +521,18 @@ jobs:
           test -f "${ZIP_NAME}"
           test "$(unzip -Z1 "${ZIP_NAME}" | wc -l)" -eq 1
 
+          # Debian package of the same onefile launcher.
+          DEB_ARCH="${{ matrix.arch }}"; [ "$DEB_ARCH" = "x86_64" ] && DEB_ARCH=amd64
+          sh scripts/release/build-deb.sh "${BUILD_VERSION}" "$DEB_ARCH" dist/decode-rust-gui .
+          dpkg-deb --info decode-rust-gui-linux_*_"${DEB_ARCH}".deb
+
       - name: Upload decode-rust-gui Linux artifact
         uses: actions/upload-artifact@v7
         with:
           name: decode-rust-gui-linux-${{ matrix.artifact_suffix }}
           path: |
             decode-rust-gui-linux_*_${{ matrix.artifact_suffix }}.zip
+            decode-rust-gui-linux_*.deb
           if-no-files-found: warn
 
   macos-decode:
@@ -545,6 +570,7 @@ jobs:
           fi
           VERSION="${VERSION#v}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          printf 'VERSION = "%s"\n' "${VERSION}" > decode_version.py
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -821,7 +847,7 @@ jobs:
           RELEASE_TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
-          ASSETS="$(find artifacts -type f \( -name '*.zip' -o -name '*.dmg' -o -name '*.tar.xz' \))"
+          ASSETS="$(find artifacts -type f \( -name '*.zip' -o -name '*.dmg' -o -name '*.tar.xz' -o -name '*.deb' -o -name '*_setup.exe' \))"
           if [ -z "$ASSETS" ]; then
             echo "No release assets found under artifacts/" >&2
             exit 1
