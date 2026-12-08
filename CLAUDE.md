@@ -35,3 +35,12 @@
   remarks about what some other implementation does. That story belongs in
   the commit body.
 - One commit per logical change.
+
+## Launcher screenshots and docs
+
+- Screenshot examples of the launcher are dark mode: render them with
+  `scripts/dev/render_launcher_screenshots.py`, which applies the launcher's
+  own Fusion dark theme, never with Qt's light default. Re-render after a
+  visible form change and attach them to the release.
+- Session logs go in `prompt_logs/`, restore points (zips, git bundles and
+  their notes) in `restorepoints/`; nothing of either at the repository root.
