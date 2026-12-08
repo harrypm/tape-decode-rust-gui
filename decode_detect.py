@@ -83,36 +83,31 @@ def _tokens(stem: str) -> list[str]:
     return joined
 
 
-def _split_profile(name: str, systems: set[str], formats: set[str]) -> tuple[str, str, str]:
-    system, _, rest = name.partition("_")
-    for fmt in sorted(formats, key=len, reverse=True):
-        if rest == fmt:
-            return system, fmt, ""
-        if rest.startswith(fmt + "_"):
-            return system, fmt, rest[len(fmt) + 1 :]
+def split_profile_name(name: str) -> tuple[str, str, str]:
+    """Split `<SYSTEM>_<FORMAT>[_<SPEED>]` into its parts; the speed is "" for
+    a format's base profile (SP on most formats)."""
+    system, _, rest = name.strip().partition("_")
+    head, _, last = rest.rpartition("_")
+    if head and last in _VARIANTS:
+        return system, head, last
     return system, rest, ""
+
+
+def join_profile_name(system: str, fmt: str, speed: str) -> str:
+    return "_".join(part for part in (system, fmt, speed) if part)
 
 
 def detect_profile(stem: str, profiles: Sequence[str], current: str = "") -> Optional[str]:
     """Return the profile the file name points to, or None when it names no
     system, format or speed, or the combination is not a known profile."""
-    profiles = [p for p in profiles if p]
-    known = set(profiles)
-    systems = {p.partition("_")[0] for p in profiles}
-    formats: set[str] = set()
-    for p in profiles:
-        rest = p.partition("_")[2]
-        parts = rest.split("_")
-        formats.add(parts[0])
-        # Multi-part formats such as BETAMAX_HIFI stay whole only when the
-        # remainder is not a speed variant.
-        if len(parts) > 1 and parts[-1] not in _VARIANTS:
-            formats.add(rest)
+    known = {p for p in profiles if p}
+    parts = [split_profile_name(p) for p in known]
+    systems = {system for system, _, _ in parts}
+    formats = {fmt for _, fmt, _ in parts}
 
-    tokens = _tokens(stem)
     system = fmt = None
     variants: list[str] = []
-    for tok in tokens:
+    for tok in _tokens(stem):
         sys_tok = _SYSTEM_ALIASES.get(tok, tok)
         fmt_tok = _FORMAT_ALIASES.get(tok, tok)
         if system is None and sys_tok in systems and not sys_tok.isdigit():
@@ -126,18 +121,71 @@ def detect_profile(stem: str, profiles: Sequence[str], current: str = "") -> Opt
     if system is None and fmt is None and not variants:
         return None
 
-    cur_sys, cur_fmt, _ = _split_profile(current, systems, formats) if current in known else ("", "", "")
+    cur_sys, cur_fmt, _ = split_profile_name(current) if current in known else ("", "", "")
     system = system or cur_sys
     fmt = fmt or cur_fmt
     if not system or not fmt:
         return None
 
     for var in variants:
-        candidate = f"{system}_{fmt}_{var}"
+        candidate = join_profile_name(system, fmt, var)
         if candidate in known:
             return candidate
-    base = f"{system}_{fmt}"
+    base = join_profile_name(system, fmt, "")
     return base if base in known else None
+
+
+# Display labels and ordering for the System / Format / Speed selectors. Parts
+# not listed show their profile-name spelling and sort after the listed ones.
+SYSTEM_LABELS = {
+    "PAL": "PAL",
+    "NTSC": "NTSC",
+    "SECAM": "SECAM",
+    "MESECAM": "MESECAM",
+    "MPAL": "PAL-M",
+    "NLINHA": "N-Linha",
+    "405": "405-line",
+    "819": "819-line",
+}
+FORMAT_LABELS = {
+    "VHS": "VHS",
+    "SVHS": "S-VHS",
+    "BETAMAX": "Betamax",
+    "SUPERBETA": "SuperBeta",
+    "VIDEO8": "Video8",
+    "HI8": "Hi8",
+    "UMATIC": "U-matic",
+    "VIDEO2000": "Video 2000",
+    "VCR": "Philips VCR",
+    "EIAJ": "EIAJ",
+    "TYPEB": "Type B",
+    "TYPEC": "Type C",
+    "QUADRUPLEX": "Quadruplex",
+    "VHD": "VHD",
+}
+SPEED_LABELS = {
+    "": "SP",
+    "HI": "High band",
+    "SP": "SP",
+    "LP": "LP",
+    "EP": "EP / SLP",
+    "VP": "VP",
+    "ET": "ET",
+    "HIFI": "HiFi",
+}
+# A format whose base profile is not its SP speed names the base explicitly.
+BASE_SPEED_LABELS = {"UMATIC": "Low band"}
+
+
+def ordered(parts: Sequence[str], labels: dict[str, str]) -> list[str]:
+    rank = {key: i for i, key in enumerate(labels)}
+    return sorted(set(parts), key=lambda p: (rank.get(p, len(rank)), p))
+
+
+def speed_label(fmt: str, speed: str) -> str:
+    if speed == "" and fmt in BASE_SPEED_LABELS:
+        return BASE_SPEED_LABELS[fmt]
+    return SPEED_LABELS.get(speed, speed)
 
 
 def detect(path: str, profiles: Sequence[str], current_profile: str = "") -> Detection:

@@ -35,7 +35,7 @@ from decode_runtime import (
 isolate_qt_environment()
 
 try:
-    from PyQt6.QtCore import QFileInfo, Qt, QTimer, QUrl, pyqtSignal
+    from PyQt6.QtCore import QEvent, QFileInfo, Qt, QTimer, QUrl, pyqtSignal
     from PyQt6.QtGui import QColor, QDesktopServices, QIcon, QPalette
     from PyQt6.QtWidgets import (
         QApplication,
@@ -463,6 +463,128 @@ FM_AUDIO_NOTCH_OPTIONS = [
 FM_AUDIO_NOTCH_DEFAULT_INDEX = 2
 
 
+class ProfileSelector(QWidget):
+    """System / Format / Speed dropdowns over the embedded profile names.
+
+    Each dropdown offers only what exists for the choices to its left, so
+    every combination it can show is a real profile."""
+
+    profileChanged = pyqtSignal(str)
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._profiles: list[str] = []
+        self._parts: dict[str, tuple[str, str, str]] = {}
+        self._current = ""
+        self._updating = False
+
+        self.system_combo = QComboBox()
+        self.format_combo = QComboBox()
+        self.speed_combo = QComboBox()
+        # Size from a fixed character count, not the current items, so the row
+        # does not reflow as the choices change.
+        for combo in (self.system_combo, self.format_combo, self.speed_combo):
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(8)
+        self.system_combo.setToolTip("Broadcast system / line standard")
+        self.format_combo.setToolTip("Tape format")
+        self.speed_combo.setToolTip("Recording speed or format variant")
+        self.name_label = QLabel("")
+        self.name_label.setToolTip("Profile passed to tape-decode (--profile)")
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        for combo in (self.system_combo, self.format_combo, self.speed_combo):
+            layout.addWidget(combo, 1)
+        layout.addWidget(self.name_label)
+
+        self.system_combo.currentIndexChanged.connect(lambda _i: self._on_part_changed(0))
+        self.format_combo.currentIndexChanged.connect(lambda _i: self._on_part_changed(1))
+        self.speed_combo.currentIndexChanged.connect(lambda _i: self._on_part_changed(2))
+
+    def profiles(self) -> list[str]:
+        return list(self._profiles)
+
+    def profile(self) -> str:
+        return self._current
+
+    def set_profiles(self, profiles: list[str], preferred: str) -> None:
+        self._profiles = sorted(set(profiles))
+        self._parts = {p: decode_detect.split_profile_name(p) for p in self._profiles}
+        metrics = self.name_label.fontMetrics()
+        self.name_label.setFixedWidth(
+            max((metrics.horizontalAdvance(p) for p in self._profiles), default=0) + 8
+        )
+        target = preferred if preferred in self._parts else (self._profiles[0] if self._profiles else "")
+        self._select(*(self._parts.get(target) or ("", "", "")))
+
+    def set_profile(self, name: str) -> bool:
+        if name not in self._parts:
+            return False
+        self._select(*self._parts[name])
+        return True
+
+    def _on_part_changed(self, level: int) -> None:
+        if self._updating:
+            return
+        system = self.system_combo.currentData() or ""
+        fmt = self.format_combo.currentData() if level >= 1 else self._part(1)
+        speed = self.speed_combo.currentData() if level >= 2 else self._part(2)
+        self._select(system, fmt or "", speed or "")
+
+    def _part(self, index: int) -> str:
+        return self._parts.get(self._current, ("", "", ""))[index]
+
+    @staticmethod
+    def _fill(combo: QComboBox, keys: list[str], label, wanted: str) -> str:
+        combo.clear()
+        for key in keys:
+            combo.addItem(label(key), key)
+        index = keys.index(wanted) if wanted in keys else 0
+        combo.setCurrentIndex(index)
+        return keys[index] if keys else ""
+
+    def _select(self, system: str, fmt: str, speed: str) -> None:
+        """Fill the three dropdowns for (system, fmt, speed), falling back to
+        the first format/speed that exists when a choice is not available."""
+        self._updating = True
+        try:
+            parts = list(self._parts.values())
+            systems = decode_detect.ordered([p[0] for p in parts], decode_detect.SYSTEM_LABELS)
+            system = self._fill(
+                self.system_combo, systems,
+                lambda k: decode_detect.SYSTEM_LABELS.get(k, k), system,
+            )
+            formats = decode_detect.ordered(
+                [p[1] for p in parts if p[0] == system], decode_detect.FORMAT_LABELS
+            )
+            fmt = self._fill(
+                self.format_combo, formats,
+                lambda k: decode_detect.FORMAT_LABELS.get(k, k), fmt,
+            )
+            speeds = decode_detect.ordered(
+                [p[2] for p in parts if p[0] == system and p[1] == fmt],
+                decode_detect.SPEED_LABELS,
+            )
+            speed = self._fill(
+                self.speed_combo, speeds,
+                lambda k: decode_detect.speed_label(fmt, k), speed,
+            )
+            self.speed_combo.setEnabled(self.isEnabled() and len(speeds) > 1)
+        finally:
+            self._updating = False
+        name = decode_detect.join_profile_name(system, fmt, speed) if system else ""
+        self.name_label.setText(name)
+        if name != self._current:
+            self._current = name
+            self.profileChanged.emit(name)
+
+    def changeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.EnabledChange:
+            self.speed_combo.setEnabled(self.isEnabled() and self.speed_combo.count() > 1)
+
+
 class DecodeLauncherWindow(QWidget):
     _update_result = pyqtSignal(bool, object, str)
 
@@ -487,9 +609,8 @@ class DecodeLauncherWindow(QWidget):
         self.output_edit = QLineEdit("")
         self.output_browse_button = QPushButton("Output…")
 
-        self.profile_combo = QComboBox()
-        self.profile_combo.setEditable(True)
-        self.profile_combo.addItem(DEFAULT_PROFILE)
+        self.profile_selector = ProfileSelector()
+        self.profile_selector.set_profiles([DEFAULT_PROFILE], DEFAULT_PROFILE)
         self.refresh_profiles_button = QPushButton("Refresh profiles")
 
         self.use_profile_file_check = QCheckBox("Use profile JSON file")
@@ -614,7 +735,7 @@ class DecodeLauncherWindow(QWidget):
         launch_layout.addWidget(self.output_browse_button, 2, 3)
 
         launch_layout.addWidget(QLabel("Profile"), 3, 0)
-        launch_layout.addWidget(self.profile_combo, 3, 1, 1, 2)
+        launch_layout.addWidget(self.profile_selector, 3, 1, 1, 2)
         launch_layout.addWidget(self.refresh_profiles_button, 3, 3)
 
         launch_layout.addWidget(self.use_profile_file_check, 4, 0, 1, 2)
@@ -678,12 +799,12 @@ class DecodeLauncherWindow(QWidget):
         self.input_edit.textChanged.connect(self._on_input_changed)
         self.output_edit.textChanged.connect(self._refresh_tool_state)
         self.output_edit.textEdited.connect(self._on_output_edited)
-        self.profile_combo.currentTextChanged.connect(self._refresh_tool_state)
+        self.profile_selector.profileChanged.connect(self._refresh_tool_state)
         self.use_profile_file_check.toggled.connect(self._refresh_tool_state)
         self.profile_file_edit.textChanged.connect(self._refresh_tool_state)
         # Composite (CVBS) profile detection: re-check whenever the profile
         # selection or profile-file path may have changed (debounced).
-        self.profile_combo.currentTextChanged.connect(self._schedule_composite_check)
+        self.profile_selector.profileChanged.connect(self._schedule_composite_check)
         self.use_profile_file_check.toggled.connect(self._schedule_composite_check)
         self.profile_file_edit.textChanged.connect(self._schedule_composite_check)
         self.frequency_edit.textChanged.connect(self._refresh_tool_state)
@@ -724,28 +845,9 @@ class DecodeLauncherWindow(QWidget):
         return self._selected_tool().subcommand == "decode"
 
     def _refresh_profiles(self) -> None:
-        current = self.profile_combo.currentText().strip()
-        profiles = load_profiles()
-        if not profiles:
-            if self.profile_combo.count() == 0:
-                self.profile_combo.addItem(DEFAULT_PROFILE)
-            if not self.profile_combo.currentText().strip():
-                self.profile_combo.setCurrentText(DEFAULT_PROFILE)
-            self._refresh_tool_state()
-            return
-
-        self.profile_combo.blockSignals(True)
-        self.profile_combo.clear()
-        self.profile_combo.addItems(profiles)
-        if current and current in profiles:
-            self.profile_combo.setCurrentText(current)
-        elif DEFAULT_PROFILE in profiles:
-            self.profile_combo.setCurrentText(DEFAULT_PROFILE)
-        elif profiles:
-            self.profile_combo.setCurrentIndex(0)
-        self.profile_combo.blockSignals(False)
-        # addItems/setCurrentText ran with signals blocked, so the combo-change
-        # wiring never fired: schedule the composite-profile check here.
+        current = self.profile_selector.profile() or DEFAULT_PROFILE
+        profiles = load_profiles() or [DEFAULT_PROFILE]
+        self.profile_selector.set_profiles(profiles, current)
         self._schedule_composite_check()
         self._refresh_tool_state()
 
@@ -817,7 +919,7 @@ class DecodeLauncherWindow(QWidget):
         # does not apply to them.
         self._apply_chroma_check_state(decode_selected, composite)
 
-        self.profile_combo.setEnabled(decode_selected and not profile_file_selected)
+        self.profile_selector.setEnabled(decode_selected and not profile_file_selected)
         self.profile_file_edit.setEnabled(profile_file_selected)
         self.profile_file_browse_button.setEnabled(profile_file_selected)
 
@@ -868,7 +970,7 @@ class DecodeLauncherWindow(QWidget):
         if self.use_profile_file_check.isChecked():
             path = self.profile_file_edit.text().strip()
             return f"file:{path}" if path else None
-        name = self.profile_combo.currentText().strip()
+        name = self.profile_selector.profile()
         return f"profile:{name}" if name else None
 
     def _run_composite_check(self) -> None:
@@ -918,12 +1020,15 @@ class DecodeLauncherWindow(QWidget):
         self._detect_note = ""
         if not value.strip() or not self.detect_from_name_check.isChecked():
             return
-        profiles = [self.profile_combo.itemText(i) for i in range(self.profile_combo.count())]
-        found = decode_detect.detect(value, profiles, self.profile_combo.currentText().strip())
+        found = decode_detect.detect(
+            value, self.profile_selector.profiles(), self.profile_selector.profile()
+        )
         applied: list[str] = []
-        if found.profile and not self.use_profile_file_check.isChecked():
-            if found.profile != self.profile_combo.currentText().strip():
-                self.profile_combo.setCurrentText(found.profile)
+        if (
+            found.profile
+            and not self.use_profile_file_check.isChecked()
+            and self.profile_selector.set_profile(found.profile)
+        ):
             applied.append(f"profile {found.profile}")
         if found.input_format and self.input_format_combo.findText(found.input_format) >= 0:
             self.input_format_combo.setCurrentText(found.input_format)
@@ -1012,7 +1117,7 @@ class DecodeLauncherWindow(QWidget):
             if profile_file:
                 args += ["--profile-file", profile_file]
         else:
-            profile = self.profile_combo.currentText().strip()
+            profile = self.profile_selector.profile()
             if strict and not profile:
                 raise RuntimeError("Select a profile.")
             if profile:
