@@ -471,6 +471,12 @@ FM_AUDIO_NOTCH_OPTIONS = [
 FM_AUDIO_NOTCH_DEFAULT_INDEX = 2
 
 
+DETECT_FROM_NAME_TIP = (
+    "Pick the profile (system, format, speed), input format and sample rate\n"
+    "from the input file name, e.g. VHS_NTSC_LP_Tape_02.flac -> NTSC_VHS_LP."
+)
+
+
 class ProfileSelector(QWidget):
     """System / Format / Speed dropdowns over the embedded profile names.
 
@@ -608,9 +614,6 @@ class DecodeLauncherWindow(QWidget):
             self.tool_combo.addItem(tool.label)
         self.tool_combo.setCurrentIndex(0)
 
-        self.note_label = QLabel("")
-        self.note_label.setWordWrap(True)
-
         self.input_edit = FileDropLineEdit()
         self.input_edit.setPlaceholderText("Drop RF input file here")
         self.input_browse_button = QPushButton("Input…")
@@ -625,10 +628,7 @@ class DecodeLauncherWindow(QWidget):
         self.use_profile_file_check = QCheckBox("Use profile JSON file")
         self.detect_from_name_check = QCheckBox("Detect profile/format from file name")
         self.detect_from_name_check.setChecked(True)
-        self.detect_from_name_check.setToolTip(
-            "Pick the profile (system, format, speed), input format and sample rate\n"
-            "from the input file name, e.g. VHS_NTSC_LP_Tape_02.flac -> NTSC_VHS_LP."
-        )
+        self.detect_from_name_check.setToolTip(DETECT_FROM_NAME_TIP)
         self.profile_file_edit = FileDropLineEdit(suffix_filter={".json"})
         self.profile_file_edit.setPlaceholderText("Drop profile JSON file here")
         self.profile_file_browse_button = QPushButton("Profile JSON…")
@@ -809,11 +809,6 @@ class DecodeLauncherWindow(QWidget):
 
         launch_layout.addWidget(QLabel("Terminal preview"), 13, 0)
         launch_layout.addWidget(self.command_preview, 13, 1, 1, 3)
-
-        # Room for three lines whatever the note says, so the form keeps its height.
-        self.note_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        self.note_label.setFixedHeight(self.note_label.fontMetrics().lineSpacing() * 3 + 4)
-        launch_layout.addWidget(self.note_label, 14, 0, 1, 4)
 
         action_row = QHBoxLayout()
         action_row.addWidget(self.launch_button)
@@ -1014,16 +1009,14 @@ class DecodeLauncherWindow(QWidget):
             self._apply_auto_mt_distance()
 
         self.command_preview.setText(self._terminal_preview_command(tool))
-        note = tool.notes
-        if composite:
-            note += "\nCVBS/composite profile: one combined .tbc, no separate _chroma.tbc."
+        self.tool_combo.setToolTip(tool.notes)
         detected = list(self._detected_fields)
         if self._detected_profile and not self.use_profile_file_check.isChecked():
             detected.insert(0, f"profile {self._detected_profile}")
-        if decode_selected and detected:
-            detect_note = "Detected from file name: " + ", ".join(detected) + "."
-            note = f"{note}\n{detect_note}" if note else detect_note
-        self.note_label.setText(note)
+        tip = DETECT_FROM_NAME_TIP
+        if detected:
+            tip += "\n\nDetected from the current file name: " + ", ".join(detected) + "."
+        self.detect_from_name_check.setToolTip(tip)
 
     def _input_rate_mhz(self) -> float:
         """The RF rate the decode will use: the typed frequency, else the FLAC

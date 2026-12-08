@@ -64,9 +64,9 @@ The extension sets the input format; `NNmsps` / `NN.NMHz` (`28p6msps` too)
 sets the frequency.
 
 In the window, detection never replaces a frequency the user typed: it only
-fills an empty field or one it filled itself (`_auto_frequency`). The note
-reports what was set; the profile part is shown only while the selector (not
-profile JSON) is in use.
+fills an empty field or one it filled itself (`_auto_frequency`). The Detect
+checkbox's tooltip lists what was set; the profile part is listed only while
+the selector (not profile JSON) is in use.
 
 ## Layout rules (no shifting)
 
@@ -76,8 +76,11 @@ The form must not move while it is used. The rules that keep it still:
   `setSizeAdjustPolicy(AdjustToMinimumContentsLengthWithIcon)` +
   `setMinimumContentsLength(n)`.
 - Labels whose text changes get a fixed width (the profile name label is as
-  wide as the longest profile name) or a fixed height (the note area reserves
-  three lines; keep notes to one line each).
+  wide as the longest profile name).
+- No status text under the form: the tool's description is the Tool
+  dropdown's tooltip, what file-name detection set is in the Detect
+  checkbox's tooltip, and the composite (CVBS) explanation is the chroma
+  checkbox's tooltip while it is forced off.
 - Alternatives share one slot through a `QStackedWidget` with a fixed vertical
   policy instead of hiding and showing rows (profile selector ⇄ profile JSON
   path, Refresh profiles ⇄ Profile JSON… button).

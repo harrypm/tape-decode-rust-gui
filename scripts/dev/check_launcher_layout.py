@@ -65,11 +65,11 @@ steps = [
     ("format U-matic", lambda: pick(selector.format_combo, "U-matic")),
     ("system 405-line", lambda: pick(selector.system_combo, "405-line")),
     (
-        "PAL Quadruplex (composite note)",
+        "PAL Quadruplex (composite)",
         lambda: (pick(selector.system_combo, "PAL"), pick(selector.format_combo, "Quadruplex")),
     ),
     (
-        "file-name detection note",
+        "file-name detection",
         lambda: (
             pick(selector.format_combo, "VHS"),
             window.input_edit.setText("/x/Video_RF_VHS_SP_NTSC_20msps_12_bit.u8"),
