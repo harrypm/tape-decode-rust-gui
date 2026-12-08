@@ -48,6 +48,13 @@
   self-test fails otherwise.
 - A new format gets its full name added to both.
 
+## Release naming (hard rule)
+
+- Every GitHub release is titled `Tape Decode vX.Y.Z`, with its tag `vX.Y.Z`.
+  `build.yml` sets the title when it creates or refreshes a release; a
+  release made or edited by hand uses the same form. Never a bare tag or any
+  other wording.
+
 ## Launcher screenshots and docs
 
 - Screenshot examples of the launcher are dark mode: render them with
