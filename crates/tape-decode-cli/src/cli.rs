@@ -139,7 +139,7 @@ struct DecodeArgs {
     /// Path to a profile to load instead of an embedded profile.
     #[arg(long, alias = "profile_file")]
     profile_file: Option<PathBuf>,
-    /// Input RF sample rate in MHz; Hz, kHz, MHz, M, and k suffixes are accepted.
+    /// Input RF sample rate in MHz; Hz, kHz, MHz, M, and k suffixes are accepted. Defaults to the rate in a FLAC input's header, else 40 MHz.
     #[arg(long, value_parser = parse_frequency)]
     frequency: Option<f64>,
     /// Input sample offset to seek before decoding.
@@ -202,7 +202,7 @@ struct DecodeArgs {
     /// Disable differential video demodulation.
     #[arg(long)]
     disable_diff_demod: bool,
-    /// Notch the FM audio carriers out of the RF with this Q factor; by default the profile's setting, 0 for no notch.
+    /// Notch the FM audio carriers out of the RF with this Q factor; by default the profile's setting, 0 for no notch. Formats without FM audio carriers skip the notch.
     #[arg(long, value_name = "Q")]
     fm_audio_notch: Option<f64>,
     /// Enable nonlinear deemphasis.
