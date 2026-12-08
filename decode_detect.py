@@ -56,7 +56,7 @@ _EXTENSION_FORMATS = {
     ".f32le": "f32le",
 }
 
-_RATE_RE = re.compile(r"(?<![0-9.])(\d+(?:[.p]\d+)?)\s*(MSPS|MHZ)(?![A-Z])")
+_RATE_RE = re.compile(r"(?<![0-9.])(\d+(?:[.P]\d+)?)\s*(MSPS|MHZ)(?![A-Z])")
 
 
 @dataclass(frozen=True)
@@ -152,7 +152,7 @@ def detect(path: str, profiles: Sequence[str], current_profile: str = "") -> Det
     frequency = None
     match = _RATE_RE.search(stem.upper())
     if match:
-        frequency = match.group(1).replace("p", ".").replace("P", ".")
+        frequency = match.group(1).replace("P", ".")
     return Detection(
         profile=detect_profile(stem, profiles, current_profile),
         input_format=input_format,
