@@ -35,8 +35,8 @@ from decode_runtime import (
 isolate_qt_environment()
 
 try:
-    from PyQt6.QtCore import QEvent, QFileInfo, Qt, QTimer, QUrl, pyqtSignal
-    from PyQt6.QtGui import QColor, QDesktopServices, QIcon, QPalette
+    from PyQt6.QtCore import QEvent, QFileInfo, QSettings, Qt, QTimer, QUrl, pyqtSignal
+    from PyQt6.QtGui import QAction, QColor, QDesktopServices, QIcon, QKeySequence, QPalette
     from PyQt6.QtWidgets import (
         QApplication,
         QCheckBox,
@@ -48,6 +48,7 @@ try:
         QHBoxLayout,
         QLabel,
         QLineEdit,
+        QMenuBar,
         QMessageBox,
         QPushButton,
         QSizePolicy,
@@ -593,6 +594,7 @@ class DecodeLauncherWindow(QWidget):
     def __init__(self):
         super().__init__()
         self._tools = TOOLS
+        self._settings = QSettings("decode-rust-gui", "decode-rust-gui")
         self._update_result.connect(self._on_update_result)
         self.resize(860, 360)
 
@@ -687,8 +689,7 @@ class DecodeLauncherWindow(QWidget):
         self.command_preview.setReadOnly(True)
 
         self.launch_button = QPushButton("Launch selected tool")
-        self.launch_tbc_tools_button = QPushButton("Launch tbc-tools / ld-analyse")
-        self.update_button = QPushButton("Check for updates")
+        self.launch_tbc_tools_button = QPushButton("Launch tbc-analyse")
         self.close_button = QPushButton("Close")
 
         self._output_manually_set = False
@@ -802,12 +803,62 @@ class DecodeLauncherWindow(QWidget):
         action_row = QHBoxLayout()
         action_row.addWidget(self.launch_button)
         action_row.addWidget(self.launch_tbc_tools_button)
-        action_row.addWidget(self.update_button)
         action_row.addWidget(self.close_button)
 
+        root.setMenuBar(self._build_menu_bar())
         root.addWidget(launch_group)
         root.addLayout(action_row)
         self.setLayout(root)
+
+    def _build_menu_bar(self) -> QMenuBar:
+        bar = QMenuBar(self)
+
+        file_menu = bar.addMenu("&File")
+        open_input = QAction("Open input…", self)
+        open_input.setShortcut(QKeySequence.StandardKey.Open)
+        open_input.triggered.connect(self._browse_input_file)
+        file_menu.addAction(open_input)
+        choose_output = QAction("Choose output…", self)
+        choose_output.triggered.connect(self._browse_output_path)
+        file_menu.addAction(choose_output)
+        open_profile = QAction("Open profile JSON…", self)
+        open_profile.triggered.connect(self._open_profile_json)
+        file_menu.addAction(open_profile)
+        file_menu.addSeparator()
+        launch_analyse = QAction("Launch tbc-analyse", self)
+        launch_analyse.triggered.connect(self._launch_tbc_tools)
+        file_menu.addAction(launch_analyse)
+        file_menu.addSeparator()
+        quit_action = QAction("Quit", self)
+        quit_action.setShortcut(QKeySequence.StandardKey.Quit)
+        quit_action.triggered.connect(self.close)
+        file_menu.addAction(quit_action)
+
+        update_menu = bar.addMenu("&Update")
+        version_action = QAction(f"Version {VERSION}", self)
+        version_action.setEnabled(False)
+        update_menu.addAction(version_action)
+        update_menu.addSeparator()
+        self.check_updates_action = QAction("Check for updates…", self)
+        self.check_updates_action.triggered.connect(lambda: self._check_updates(interactive=True))
+        update_menu.addAction(self.check_updates_action)
+        self.check_on_startup_action = QAction("Check at startup", self)
+        self.check_on_startup_action.setCheckable(True)
+        self.check_on_startup_action.setChecked(self._settings.value(
+            "update/check_on_startup", True, type=bool
+        ))
+        self.check_on_startup_action.toggled.connect(
+            lambda on: self._settings.setValue("update/check_on_startup", on)
+        )
+        update_menu.addAction(self.check_on_startup_action)
+        releases = QAction("Open releases page", self)
+        releases.triggered.connect(lambda: QDesktopServices.openUrl(QUrl(decode_update.RELEASES_PAGE)))
+        update_menu.addAction(releases)
+        return bar
+
+    def _open_profile_json(self) -> None:
+        self.use_profile_file_check.setChecked(True)
+        self._browse_profile_file()
 
     def _wire_events(self) -> None:
         self.tool_combo.currentIndexChanged.connect(self._refresh_tool_state)
@@ -848,9 +899,10 @@ class DecodeLauncherWindow(QWidget):
         self.launch_button.clicked.connect(self._launch_selected_tool)
         self.launch_tbc_tools_button.clicked.connect(self._launch_tbc_tools)
         self.close_button.clicked.connect(self.close)
-        self.update_button.clicked.connect(lambda: self._check_updates(interactive=True))
         self.setWindowTitle(f"Decode Launcher {VERSION}")
-        if not os.environ.get("DECODE_RUST_GUI_NO_UPDATE_CHECK"):
+        if self.check_on_startup_action.isChecked() and not os.environ.get(
+            "DECODE_RUST_GUI_NO_UPDATE_CHECK"
+        ):
             QTimer.singleShot(1500, lambda: self._check_updates(interactive=False))
 
     def _selected_tool(self) -> ToolSpec:
@@ -880,11 +932,11 @@ class DecodeLauncherWindow(QWidget):
                 result, error = None, str(exc)
             self._update_result.emit(interactive, result, error)
 
-        self.update_button.setEnabled(False)
+        self.check_updates_action.setEnabled(False)
         threading.Thread(target=work, daemon=True).start()
 
     def _on_update_result(self, interactive: bool, result: object, error: str) -> None:
-        self.update_button.setEnabled(True)
+        self.check_updates_action.setEnabled(True)
         if result:
             tag, url = result
             box = QMessageBox.question(
@@ -1404,8 +1456,8 @@ class DecodeLauncherWindow(QWidget):
         if executable is None:
             QMessageBox.critical(
                 self,
-                "tbc-tools not found",
-                "Could not find tbc-tools / ld-analyse in PATH or standard install locations.",
+                "tbc-analyse not found",
+                "Could not find tbc-analyse (tbc-tools) in PATH or standard install locations.",
             )
             return
 
