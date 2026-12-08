@@ -107,7 +107,7 @@ The README screenshots in `docs/images/` are rendered, not captured:
 python3 scripts/dev/render_launcher_screenshots.py --version 4.4.0
 ```
 
-It renders off-screen with the launcher's own style (needs a built
+It renders off-screen in the launcher's own dark theme (needs a built
 `tape-decode` for the profile list), and paints the open Format dropdown and
 Update menu onto the window image. Re-run it after a visible form change and
 attach the images to the release.

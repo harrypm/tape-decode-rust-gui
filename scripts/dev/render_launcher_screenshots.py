@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Render the README screenshots of the Decode Launcher.
 
-Renders off-screen with the launcher's own style into docs/images/:
+Renders off-screen with the launcher's own Fusion dark theme into
+docs/images/:
 - launcher.png: a VHS NTSC LP capture detected from its file name;
 - launcher-format.png: the Format dropdown open on βmax;
 - launcher-update-menu.png: the Update menu open.
@@ -40,6 +41,7 @@ decode_launcher.VERSION = args.version
 args.out.mkdir(parents=True, exist_ok=True)
 
 app = QApplication(sys.argv)
+decode_launcher._apply_fusion_dark_mode(app)
 window = decode_launcher.DecodeLauncherWindow()
 window.show()
 
