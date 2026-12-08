@@ -8,3 +8,9 @@ __pycache__/
 /squashfs-root
 /*.spec
 /*.AppImage
+# Local build outputs and old test builds
+/local-builds
+# Restore point archives too large for the repository
+/restorepoints/RESTOREPOINT_APPLINUX_GLIBC35_20260704.zip
+/restorepoints/RESTOREPOINT_SECAM_QUAD_R1_20261009.zip
+/restorepoints/RESTOREPOINT_V2.0.0_REBUILD_20260711.zip
