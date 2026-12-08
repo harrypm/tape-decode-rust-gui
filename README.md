@@ -10,7 +10,7 @@ VCR --> ADC --> MISRC GUI --> FLAC FM RF Files --> Tape Decode --> TBC-Tools -->
 ## GUI
 
 
-<img width="700" alt="Decode Launcher with a profile detected from the file name" src="docs/images/launcher.png" />
+<img width="700" alt="Decode Launcher with a profile detected from the file name" src="docs/images/launcher-dark.png" />
 
 > Tape Decode GUI Launcher
 
@@ -362,11 +362,11 @@ The launcher defaults to guided `tape-decode decode` command creation and can al
 
 ### Using the launcher
 
-<img width="600" alt="Format dropdown with the Beta family shown as βmax and Super β" src="docs/images/launcher-format.png" />
+<img width="600" alt="Format dropdown with the Beta family shown as βmax and Super β" src="docs/images/launcher-format-dark.png" />
 
 > System / Format / Speed dropdowns: `NTSC_βmax_HiFi_Tape_01_40msps.flac` selected NTSC / βmax / HiFi from its name.
 
-<img width="600" alt="Update menu" src="docs/images/launcher-update-menu.png" />
+<img width="600" alt="Update menu" src="docs/images/launcher-update-menu-dark.png" />
 
 > The Update menu.
 

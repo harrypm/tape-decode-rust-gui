@@ -3,9 +3,9 @@
 
 Renders off-screen with the launcher's own Fusion dark theme into
 docs/images/:
-- launcher.png: a VHS NTSC LP capture detected from its file name;
-- launcher-format.png: the Format dropdown open on βmax;
-- launcher-update-menu.png: the Update menu open.
+- launcher-dark.png: a VHS NTSC LP capture detected from its file name;
+- launcher-format-dark.png: the Format dropdown open on βmax;
+- launcher-update-menu-dark.png: the Update menu open.
 
 Open dropdowns and menus are separate windows, so they are painted onto the
 window image at their anchor. Needs a built tape-decode for the profile list.
@@ -74,7 +74,7 @@ pump(1.5)
 window.input_edit.setText("/captures/VHS_NTSC_LP_Family_Tape_02_40msps.flac")
 window.threads_spin.setValue(8)
 pump(2.0)
-window.grab().save(str(args.out / "launcher.png"))
+window.grab().save(str(args.out / "launcher-dark.png"))
 
 window.input_edit.setText("/captures/NTSC_βmax_HiFi_Tape_01_40msps.flac")
 pump(2.0)
@@ -83,7 +83,7 @@ combo.showPopup()
 pump(0.5)
 image = with_popup(combo.view().window(), combo.mapTo(window, QPoint(0, combo.height())))
 combo.hidePopup()
-image.save(str(args.out / "launcher-format.png"))
+image.save(str(args.out / "launcher-format-dark.png"))
 
 bar = window.findChild(QMenuBar)
 update = next(action for action in bar.actions() if action.text() == "&Update")
@@ -93,6 +93,6 @@ menu.popup(bar.mapToGlobal(corner))
 pump(0.5)
 image = with_popup(menu, bar.mapTo(window, corner))
 menu.hide()
-image.save(str(args.out / "launcher-update-menu.png"))
+image.save(str(args.out / "launcher-update-menu-dark.png"))
 
-print(f"wrote {args.out}/launcher.png, launcher-format.png, launcher-update-menu.png")
+print(f"wrote {args.out}/launcher-dark.png, launcher-format-dark.png, launcher-update-menu-dark.png")
