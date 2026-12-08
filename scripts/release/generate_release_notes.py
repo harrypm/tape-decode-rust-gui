@@ -323,12 +323,114 @@ def render_full_changelog_link(repo: str, previous_tag: Optional[str], release_t
     return f"**Full Changelog**: https://github.com/{repo}/commits/{release_tag}"
 
 
+# Download table rows: (label, filename pattern). The pattern's `arch` group
+# picks the column; a file without one (macOS universal) fills both.
+DOWNLOAD_ROWS: list[tuple[str, str]] = [
+    ("Windows installer", r"^decode-rust-gui-windows_.+_(?P<arch>x86_64|arm64)_setup\.exe$"),
+    ("Windows portable", r"^decode-rust-gui-windows_.+_(?P<arch>x86_64|arm64)\.zip$"),
+    ("Linux .deb (Debian / Ubuntu)", r"^decode-rust-gui-linux_.+_(?P<arch>amd64|arm64)\.deb$"),
+    ("Linux AppImage", r"^decode-rust-gui-linux_.+_(?P<arch>x86_64|arm64)\.zip$"),
+    ("macOS", r"^decode-rust-gui-macos_.+_(?P<arch>x86_64|arm64)\.dmg$"),
+]
+TBC_TOOLS_ROWS: list[tuple[str, str]] = [
+    ("Windows", r"^tbc-tools_.+_windows_(?P<arch>x86_64|arm64)\.zip$"),
+    ("Linux", r"^tbc-tools_.+_linux_(?P<arch>x86_64|arm64)\.tar\.xz$"),
+    ("macOS", r"^tbc-tools_.+_macos_(?P<arch>x86_64|arm64)\.dmg$"),
+    ("macOS universal", r"^tbc-tools_.+_macos_universal\.dmg$"),
+]
+ARCH_COLUMNS = {"x86_64": 0, "amd64": 0, "arm64": 1}
+
+
+def _size_text(size: int) -> str:
+    return f"{size / 1024**2:.0f} MB" if size >= 1024**2 else f"{size / 1024:.0f} KB"
+
+
+def _download_table(
+    rows: list[tuple[str, str]], assets: dict[str, int], url_base: str
+) -> list[str]:
+    lines: list[str] = []
+    for label, pattern in rows:
+        cells = ["", ""]
+        for name in sorted(assets):
+            match = re.match(pattern, name)
+            if not match:
+                continue
+            ext = ".tar.xz" if name.endswith(".tar.xz") else os.path.splitext(name)[1]
+            kind = "setup.exe" if name.endswith("_setup.exe") else ext
+            link = f"[{kind}]({url_base}/{name}) · {_size_text(assets[name])}"
+            arch = match.groupdict().get("arch")
+            for column in ([ARCH_COLUMNS[arch]] if arch else [0, 1]):
+                cells[column] = link
+        if any(cells):
+            lines.append(f"| {label} | {cells[0] or '—'} | {cells[1] or '—'} |")
+    if not lines:
+        return []
+    return ["| | x86_64 (Intel / AMD) | ARM64 |", "|---|---|---|", *lines]
+
+
+def render_downloads(repo: str, release_tag: str, assets: dict[str, int]) -> str:
+    """The Downloads section: one table for the launcher packages, one for the
+    bundled tbc-tools release, linking each asset with its size."""
+    url_base = f"https://github.com/{repo}/releases/download/{release_tag}"
+    launcher = _download_table(DOWNLOAD_ROWS, assets, url_base)
+    if not launcher:
+        return ""
+    lines = ["## Downloads", "", *launcher, ""]
+    lines.append(
+        "The installer and the .deb add a Start Menu / desktop entry; the portable zip "
+        "and the AppImage run from anywhere. Each package bundles `tape-decode`."
+    )
+    tbc_tools = _download_table(TBC_TOOLS_ROWS, assets, url_base)
+    if tbc_tools:
+        version = next(
+            (m.group(1) for n in assets if (m := re.match(r"^tbc-tools_(v[^_]+)_", n))), ""
+        )
+        lines += ["", f"### tbc-tools {version}".rstrip(), "", *tbc_tools]
+    lines.append("")
+    return "\n".join(lines)
+
+
+SCREENSHOTS = [
+    ("docs/images/launcher-dark.png", "Decode Launcher", 700),
+    ("docs/images/launcher-format-dark.png", "Format dropdown", 420),
+    ("docs/images/launcher-update-menu-dark.png", "Update menu", 420),
+]
+
+
+def render_screenshots(repo: str, release_tag: str, cwd: Optional[str] = None) -> str:
+    """The dark-mode launcher screenshots committed at the release tag."""
+    listed = run_git(
+        ["ls-tree", "--name-only", release_tag, "--", *(path for path, _, _ in SCREENSHOTS)],
+        cwd=cwd,
+    ).split()
+    images = [
+        f'<img width="{width}" alt="{alt}" '
+        f'src="https://raw.githubusercontent.com/{repo}/{release_tag}/{path}" />'
+        for path, alt, width in SCREENSHOTS
+        if path in listed
+    ]
+    if not images:
+        return ""
+    return "\n".join(["## Screenshots", "", images[0], "", " ".join(images[1:]), ""])
+
+
+def list_assets(assets_dir: Optional[str]) -> dict[str, int]:
+    """Release asset names and sizes found anywhere under `assets_dir`."""
+    assets: dict[str, int] = {}
+    if assets_dir:
+        for root, _dirs, files in os.walk(assets_dir):
+            for name in files:
+                assets[name] = os.path.getsize(os.path.join(root, name))
+    return assets
+
+
 def build_notes(
     repo: str,
     release_tag: str,
     previous_tag: Optional[str],
     api_notes: str,
     cwd: Optional[str] = None,
+    assets: Optional[dict[str, int]] = None,
 ) -> str:
     commits, truncated = collect_commits(release_tag, previous_tag, cwd=cwd)
     by_component: dict[str, list[Commit]] = {}
@@ -343,7 +445,16 @@ def build_notes(
         truncated=truncated,
     )
 
-    parts: list[str] = [render_changelog(changelog).rstrip()]
+    parts: list[str] = [
+        section.rstrip()
+        for section in (
+            render_downloads(repo, release_tag, assets or {}),
+            render_screenshots(repo, release_tag, cwd=cwd),
+        )
+        if section
+    ]
+    parts.append(render_changelog(changelog).rstrip())
+    parts = ["\n\n".join(parts)]
 
     new_contributors = extract_new_contributors(api_notes)
     if new_contributors:
@@ -375,6 +486,11 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--output", required=True, help="Path to write the generated notes markdown.")
     parser.add_argument(
+        "--assets-dir",
+        default=None,
+        help="Directory holding the release assets, for the Downloads table.",
+    )
+    parser.add_argument(
         "--cwd",
         default=None,
         help="Repository working directory. Defaults to the current directory.",
@@ -397,6 +513,7 @@ def main() -> int:
             previous_tag=args.previous_tag,
             api_notes=api_notes,
             cwd=args.cwd,
+            assets=list_assets(args.assets_dir),
         )
     except subprocess.CalledProcessError:
         return 1

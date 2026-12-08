@@ -820,6 +820,7 @@ jobs:
             --tag "$RELEASE_TAG" \
             --previous-tag "$PREVIOUS_TAG" \
             --api-notes-file "$API_NOTES_FILE" \
+            --assets-dir artifacts \
             --output release-notes.md
           echo "--- release notes ---"
           cat release-notes.md
