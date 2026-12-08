@@ -154,7 +154,7 @@ SYSTEM_LABELS = {
 # abbreviate or restyle them. decode_selftest checks them.
 FORMAT_LABELS = {
     "VHS": "VHS",
-    "SVHS": "Super VHS",
+    "SVHS": "S-VHS",
     "BETAMAX": "Betamax (β)",
     "SUPERBETA": "SuperBeta (β)",
     "BETACAM": "Betacam (β)",

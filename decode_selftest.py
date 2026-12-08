@@ -37,7 +37,7 @@ from decode_runtime import bundle_dir, child_environment, isolate_qt_environment
 # them only when the user asks for that change, here and in decode_detect.
 FULL_FORMAT_NAMES = {
     "VHS": "VHS",
-    "SVHS": "Super VHS",
+    "SVHS": "S-VHS",
     "BETAMAX": "Betamax (β)",
     "SUPERBETA": "SuperBeta (β)",
     "BETACAM": "Betacam (β)",

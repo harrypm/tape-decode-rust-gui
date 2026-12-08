@@ -48,7 +48,7 @@ not SP goes in `BASE_SPEED_LABELS`. A new 525-line system goes in
 `SYSTEMS_525`, which sets its field rate for the MT model.
 
 Format labels are full tape format names and are fixed by a hard project rule
-(CLAUDE.md): VHS, Super VHS, Betamax (β), SuperBeta (β), Betacam (β), Video8,
+(CLAUDE.md): VHS, S-VHS, Betamax (β), SuperBeta (β), Betacam (β), Video8,
 Hi8, U-matic, Video 2000, Philips VCR, EIAJ Type I, 1" Type-B, 1" Type-C,
 2" Quad, VHD (Video High Density). `decode_selftest` compares
 `FORMAT_LABELS` against `FULL_FORMAT_NAMES` and fails on any difference;

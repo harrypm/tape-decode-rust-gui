@@ -39,7 +39,7 @@
 ## Tape format names (hard rule)
 
 - The launcher's Format dropdown shows full tape format names, fixed in
-  `decode_detect.FORMAT_LABELS`: VHS, Super VHS, Betamax (β), SuperBeta (β),
+  `decode_detect.FORMAT_LABELS`: VHS, S-VHS, Betamax (β), SuperBeta (β),
   Betacam (β), Video8, Hi8, U-matic, Video 2000, Philips VCR, EIAJ Type I,
   1" Type-B, 1" Type-C, 2" Quad, VHD (Video High Density).
 - Do not alter them: no shortening, abbreviating, restyling or swapping in
