@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Render the README screenshots of the Decode Launcher.
+
+Renders off-screen with the launcher's own style into docs/images/:
+- launcher.png: a VHS NTSC LP capture detected from its file name;
+- launcher-format.png: the Format dropdown open on βmax;
+- launcher-update-menu.png: the Update menu open.
+
+Open dropdowns and menus are separate windows, so they are painted onto the
+window image at their anchor. Needs a built tape-decode for the profile list.
+
+Run from the repository root:
+    python3 scripts/dev/render_launcher_screenshots.py --version 4.4.0
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+os.environ["DECODE_RUST_GUI_NO_UPDATE_CHECK"] = "1"
+
+parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+parser.add_argument("--version", default="dev", help="version shown in the Update menu")
+parser.add_argument("--out", type=Path, default=ROOT / "docs" / "images")
+args = parser.parse_args()
+sys.argv = sys.argv[:1]
+
+import decode_launcher  # noqa: E402
+from PyQt6.QtCore import QPoint  # noqa: E402
+from PyQt6.QtGui import QColor, QImage, QPainter, QPen  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QMenuBar, QWidget  # noqa: E402
+
+decode_launcher.VERSION = args.version
+args.out.mkdir(parents=True, exist_ok=True)
+
+app = QApplication(sys.argv)
+window = decode_launcher.DecodeLauncherWindow()
+window.show()
+
+
+def pump(seconds: float) -> None:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        app.processEvents()
+        time.sleep(0.02)
+
+
+def with_popup(popup: QWidget, anchor: QPoint) -> QImage:
+    """The window image with `popup` painted at `anchor`, the canvas grown
+    when the popup runs past the bottom edge."""
+    base = window.grab().toImage()
+    pix = popup.grab()
+    height = max(base.height(), anchor.y() + pix.height() + 2)
+    image = QImage(base.width(), height, QImage.Format.Format_ARGB32)
+    image.fill(QColor(0, 0, 0, 0))
+    painter = QPainter(image)
+    painter.drawImage(0, 0, base)
+    painter.drawPixmap(anchor, pix)
+    painter.setPen(QPen(QColor(120, 120, 120)))
+    painter.drawRect(anchor.x(), anchor.y(), pix.width() - 1, pix.height() - 1)
+    painter.end()
+    return image
+
+
+pump(1.5)
+window.input_edit.setText("/captures/VHS_NTSC_LP_Family_Tape_02_40msps.flac")
+window.threads_spin.setValue(8)
+pump(2.0)
+window.grab().save(str(args.out / "launcher.png"))
+
+window.input_edit.setText("/captures/NTSC_βmax_HiFi_Tape_01_40msps.flac")
+pump(2.0)
+combo = window.profile_selector.format_combo
+combo.showPopup()
+pump(0.5)
+image = with_popup(combo.view().window(), combo.mapTo(window, QPoint(0, combo.height())))
+combo.hidePopup()
+image.save(str(args.out / "launcher-format.png"))
+
+bar = window.findChild(QMenuBar)
+update = next(action for action in bar.actions() if action.text() == "&Update")
+corner = bar.actionGeometry(update).bottomLeft()
+menu = update.menu()
+menu.popup(bar.mapToGlobal(corner))
+pump(0.5)
+image = with_popup(menu, bar.mapTo(window, corner))
+menu.hide()
+image.save(str(args.out / "launcher-update-menu.png"))
+
+print(f"wrote {args.out}/launcher.png, launcher-format.png, launcher-update-menu.png")

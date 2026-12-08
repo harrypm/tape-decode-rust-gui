@@ -10,7 +10,7 @@ VCR --> ADC --> MISRC GUI --> FLAC FM RF Files --> Tape Decode --> TBC-Tools -->
 ## GUI
 
 
-<img width="500" height="" alt="launcher" src="https://github.com/user-attachments/assets/3c0cc10b-f141-4248-a457-5b0fc1833030" />
+<img width="700" alt="Decode Launcher with a profile detected from the file name" src="docs/images/launcher.png" />
 
 > Tape Decode GUI Launcher
 
@@ -21,9 +21,17 @@ VCR --> ADC --> MISRC GUI --> FLAC FM RF Files --> Tape Decode --> TBC-Tools -->
 ## Installation
 
 
-You can install for Windows / MacOS / Linux for x86 and ARM64 via self-contained binary [releases here](https://github.com/harrypm/tape-decode-rust-gui/releases)
+You can install for Windows / MacOS / Linux for x86 and ARM64 via self-contained binary [releases here](https://github.com/harrypm/tape-decode-rust-gui/releases). Each release carries:
 
-For x86-64, ensure you use the correct one for your [CPU feature level](https://en.wikipedia.org/wiki/X86-64#Microarchitecture_levels).
+| Platform | Installer | Portable |
+|---|---|---|
+| Windows | `decode-rust-gui-windows_<version>_<arch>_setup.exe` (Start Menu entry, uninstaller, per-user by default) | `decode-rust-gui-windows_<version>_<arch>.zip` (single EXE) |
+| Linux | `decode-rust-gui-linux_<version>_<amd64\|arm64>.deb` (`sudo apt install ./decode-rust-gui-linux_*.deb`) | `decode-rust-gui-linux_<version>_<arch>.zip` (AppImage) |
+| macOS | `decode-rust-gui-macos_<version>_<arch>.dmg` | |
+
+Every package is self-contained: the launcher bundles Qt, the profiles and the `tape-decode` binary (x86-64 builds carry one per [CPU feature level](https://en.wikipedia.org/wiki/X86-64#Microarchitecture_levels) and pick the right one at run time; the level can be forced in the GUI).
+
+The GUI checks GitHub for a newer release at startup and from **Update → Check for updates…**; it offers to open the download page and never installs anything by itself. Turn the startup check off with **Update → Check at startup**, or set `DECODE_RUST_GUI_NO_UPDATE_CHECK=1`.
 
 Use nightly Rust for new feature testing builds.
 
@@ -83,7 +91,7 @@ Options:
           Path to a profile to load instead of an embedded profile
 
       --frequency <FREQUENCY>
-          Input RF sample rate in MHz; Hz, kHz, MHz, M, and k suffixes are accepted
+          Input RF sample rate in MHz; Hz, kHz, MHz, M, and k suffixes are accepted. Defaults to the rate in a FLAC input's header, else 40 MHz
 
       --offset <OFFSET>
           Input sample offset to seek before decoding
@@ -95,7 +103,7 @@ Options:
           - u8:    Unsigned 8-bit samples
           - s8:    Signed 8-bit samples
           - s16le: Signed little-endian 16-bit samples
-          - u16le: Unsigned 16-bit samples
+          - u16le: Unsigned little-endian 16-bit samples
           - f32le: Little-endian 32-bit float samples
           - flac:  Mono FLAC stream (decoded to its native bit depth)
           
@@ -123,7 +131,7 @@ Options:
           Apply a chroma trap to the luma path
 
       --sharpness <SHARPNESS>
-          Video EQ sharpening amount; 0 disables sharpening
+          Video EQ sharpening amount from 0 to 100; 0 disables sharpening
           
           [default: 0]
 
@@ -139,12 +147,16 @@ Options:
           Treat NTSC black level as 0 IRE instead of 7.5 IRE
 
       --level-adjust <LEVEL_ADJUST>
-          MAD multiplier used when suppressing wow level-adjustment outliers
+          Fraction by which the metadata's black level is lowered and its white level raised: black16bIRE * (1 - x), white16bIRE * (1 + x)
           
           [default: 0.1]
 
-      --ire0-adjust
-          Adjust RF IRE0 from measured picture content
+      --ire0-adjust <MODE>
+          Adjust the video levels from each field's sync and blanking: backporch, hsync, or both separated by a comma
+
+          Possible values:
+          - backporch: Set the black level from each field's back porch level
+          - hsync:     Scale the levels from each field's sync tip to back porch distance, which corrects AGC errors on second-generation tapes
 
       --high-boost <HIGH_BOOST>
           Override the profile's RF high-boost multiplier
@@ -152,11 +164,8 @@ Options:
       --disable-diff-demod
           Disable differential video demodulation
 
-      --fm-audio-notch [<FM_AUDIO_NOTCH>]
-          Enable FM audio notch filters; omitting the value uses Q=10.0
-
-      --enable-dc-offset
-          Apply detected RF DC-offset correction to the decoded video
+      --fm-audio-notch <Q>
+          Notch the FM audio carriers out of the RF with this Q factor; by default the profile's setting, 0 for no notch. Formats without FM audio carriers skip the notch
 
       --nldeemp
           Enable nonlinear deemphasis
@@ -164,10 +173,10 @@ Options:
       --subdeemp
           Enable sub-deemphasis
 
-      --y-comb [<Y_COMB>]
-          Enable luma Y comb filtering with the given IRE clamp; omitting the value uses 1.5
+      --y-comb <IRE>
+          Luma Y comb filter clamp in IRE; 0 leaves the comb off
           
-          [default: 0.0]
+          [default: 0]
 
       --cafc[=<CAFC>]
           Override chroma automatic frequency control; omitting the value enables it
@@ -180,22 +189,38 @@ Options:
       --detect-chroma-track-phase
           Detect chroma track phase from the decoded signal
 
+      --enable-color-killer
+          Enable the color killer: blank the chroma of fields without a detectable color burst
+
       --disable-phase-correction
           Disable chroma phase correction
 
       --disable-burst-hsync
           Disable burst-based hsync correction
 
+      --secam-servo-passes <SECAM_SERVO_PASSES>
+          SECAM carrier servo mode (ME-SECAM only): 0 never measures the rest carrier pair to fine-tune the chroma up-conversion, 1 measures and adapts during the decode, 2 runs a short calibration decode first and applies its converged LO trim from the first field
+          
+          [default: 1]
+
+      --secam-lo-trim <HZ>
+          Seed the SECAM chroma conversion LO trim in Hz (e.g. a converged servo value from a previous run) so it applies from the first field; with --secam-servo-passes 0 it is a fixed trim (ME-SECAM only)
+
+      --cti-mix <CTI_MIX>
+          Chroma transient improvement mix (color-under only); 0 disables it
+          
+          [default: 1]
+
+      --cti-width <CTI_WIDTH>
+          Chroma transient improvement width in subcarrier cycles (color-under only): wider sharpens color edges more at the cost of hue detail
+          
+          [default: 2]
+
       --no-comb
           Disable chroma comb filtering
 
       --disable-right-hsync
           Disable the right-edge hsync zero-crossing refinement
-
-      --level-detect-divisor <LEVEL_DETECT_DIVISOR>
-          Divisor for the level-detection pass sample rate
-          
-          [default: 3]
 
       --fallback-vsync[=<FALLBACK_VSYNC>]
           Override fallback vsync recovery; omitting the value enables it
@@ -230,7 +255,7 @@ Options:
           [default: 0.18]
 
       --dod-threshold-a <DOD_THRESHOLD_A>
-          Absolute RF dropout threshold, overriding the percentage threshold
+          Absolute RF dropout threshold on the envelope's 0 to 1 scale, overriding the fractional threshold
 
       --dod-hysteresis <DOD_HYSTERESIS>
           Hysteresis ratio used by RF dropout detection
@@ -238,7 +263,7 @@ Options:
           [default: 1.25]
 
       --wow-level-adjust-smoothing <WOW_LEVEL_ADJUST_SMOOTHING>
-          Smoothing window, in lines, for wow level adjustment
+          Smoothing window, in lines, for the wow level adjustment, by default half the frame's lines; 0 disables the smoothing
 
       --wow-interpolation-method <WOW_INTERPOLATION_METHOD>
           Interpolation method for wow correction
@@ -333,6 +358,25 @@ Options:
 
 The repository includes a Qt6 launcher (`decode.py` + `decode_launcher.py`) modeled after the vhs-decode Decode Launcher and wired to `tape-decode`.
 
+The launcher defaults to guided `tape-decode decode` command creation and can also run `list-profiles`, `compare`, and `write-profile` in a terminal. The **Terminal preview** line always shows the exact command that will run.
+
+### Using the launcher
+
+<img width="600" alt="Format dropdown with the Beta family shown as βmax and Super β" src="docs/images/launcher-format.png" />
+
+> System / Format / Speed dropdowns: `NTSC_βmax_HiFi_Tape_01_40msps.flac` selected NTSC / βmax / HiFi from its name.
+
+<img width="600" alt="Update menu" src="docs/images/launcher-update-menu.png" />
+
+> The Update menu.
+
+- **Profile**: pick the tape with three linked dropdowns, **System** (PAL, NTSC, SECAM, MESECAM, PAL-M, N-Linha, 405-line, 819-line), **Format** (VHS, S-VHS, βmax, Super β, Video8, Hi8, U-matic, ...; the Beta family is shown with β) and **Speed** (SP, LP, EP / SLP, VP, ET, HiFi, U-matic low/high band). Each dropdown only offers what exists for the choices to its left; the resulting profile name is shown beside them. Tick **Use profile JSON file** to swap the dropdowns for a profile JSON path.
+- **Detect profile/format from file name** (on by default): choosing an input such as `VHS_NTSC_LP_Tape_02.flac`, `NTSC_βmax_HiFi.flac` or `PAL U-Matic SP 28.6msps.u8` sets the profile, the input format (from the extension) and the sample rate (from an `NNmsps` / `NNMHz` token). Parts the name leaves out are kept from the current selection, and a frequency you typed is never replaced.
+- **Frequency** left blank uses the rate in a FLAC capture's header (FLAC stores 40 MHz as 40000 Hz), else 40 MHz. The rate is written to the `.tbc.json` as `videoParameters.rfSourceSampleRate` in Hz, which tbc-tools' audio alignment reads.
+- **MT distance size → Auto** (on by default) sizes `--mt-distance-size` from available memory, the thread count, the sample rate, the system's field rate and the input length; hover it to see the working and the estimated peak memory. Untick Auto to set it by hand.
+- Stock decode options: **IRE0 adjust** = Back porch (`--ire0-adjust backporch`), **FM audio notch Q** = 1 (`--fm-audio-notch 1`; formats without FM audio carriers skip it), **Detect chroma track phase** on, **sub-deemphasis** on.
+- **File** menu: open input, choose output, open profile JSON, launch tbc-analyse, quit. **Update** menu: version, check for updates, check at startup, open the releases page.
+
 ### Run from source
 
 ```bash
@@ -343,8 +387,6 @@ python decode.py
 ```
 
 If your distro uses an externally-managed Python environment (PEP 668), use this venv flow instead of installing launcher dependencies into system Python.
-
-The launcher defaults to guided `tape-decode decode` command creation (profile/output/frequency/threads), and can also run `list-profiles`, `compare`, and `write-profile` in a terminal.
 
 ### CLI passthrough via dispatcher
 
@@ -359,7 +401,10 @@ python3 decode.py decode --profile PAL_VHS --luma-out out.tbc capture.flac
 - Windows EXE launcher bundle: `scripts/ci/build-windows-decode-bin.py`
 - macOS app bundle launcher: `scripts/ci/build-macos-decode-bin.py`
 - Linux launcher binary for AppImage staging: `scripts/ci/build-linux-decode-bin.py`
+- Linux `.deb` around the launcher binary: `scripts/release/build-deb.sh <version> <amd64|arm64> dist/decode-rust-gui <out-dir>`
+- Windows installer (Inno Setup): `resources/windows/decode-rust-gui.iss`
 - Shared Git version resolver (MISRC-style): `scripts/ci/git-version.sh`
+- Launcher version: CI writes the build version into `decode_version.py` before packaging; source runs report `dev` and never prompt for updates.
 
 Linux local packaging sequence (matching CI workflow):
 
@@ -369,22 +414,29 @@ source .venv-launcher/bin/activate
 python -m pip install pyinstaller -r requirements-launcher.txt
 TAPE_DECODE_BIN=target/x86_64-unknown-linux-gnu/release/tape-decode \
   python scripts/ci/build-linux-decode-bin.py
+QT_QPA_PLATFORM=offscreen ./dist/decode-rust-gui --selftest
+sh scripts/release/build-deb.sh "$(scripts/ci/git-version.sh)" amd64 dist/decode-rust-gui dist
 ```
 
-For Linux arm64 local builds, replace `x86_64-unknown-linux-gnu` with `aarch64-unknown-linux-gnu` in both commands.
+For Linux arm64 local builds, replace `x86_64-unknown-linux-gnu` with `aarch64-unknown-linux-gnu` in both commands (and `amd64` with `arm64` for the `.deb`).
 
-GitHub Actions release formatting now mirrors MISRC:
+Windows installer, from a Windows shell after the launcher build:
+
+```powershell
+iscc /DAppVersion=<version> /DArch=x86_64 /DSourceExe=dist\decode-rust-gui.exe /DOutDir=. resources\windows\decode-rust-gui.iss
+```
+
+GitHub Actions release formatting mirrors MISRC:
 - `workflow_dispatch` supports `create_release` and `release_tag` inputs.
 - Artifact names are versioned and architecture-scoped:
-  - `decode-rust-gui-linux_<version>_<arch>.zip` / `.AppImage`
-  - `decode-rust-gui-windows_<version>_<arch>.exe` / `.zip`
-  - `decode-rust-gui-macos_<version>_<arch>.dmg` / `.zip`
+  - `decode-rust-gui-linux_<version>_<arch>.zip` (AppImage) and `decode-rust-gui-linux_<version>_<amd64|arm64>.deb`
+  - `decode-rust-gui-windows_<version>_<arch>.zip` (EXE) and `decode-rust-gui-windows_<version>_<arch>_setup.exe`
+  - `decode-rust-gui-macos_<version>_<arch>.dmg`
 - Version is resolved from tags (`v*`) or `scripts/ci/git-version.sh` fallback (`dev-<sha>` style).
 
-For release artifacts, trigger:
-- `.github/workflows/build_windows_decode.yml`
-- `.github/workflows/build_macos_decode.yml`
-- `.github/workflows/build_linux_decode.yml`
+Releases build every platform from `.github/workflows/build.yml` (push a `v*` tag, or dispatch it with `create_release=true`). `build_linux_decode.yml`, `build_windows_decode.yml` and `build_macos_decode.yml` are single-platform test builds (manual dispatch, portable artifacts only).
+
+Developer notes for the launcher internals are in [docs/DEV_NOTE_decode_launcher.md](docs/DEV_NOTE_decode_launcher.md).
 
 ### Examples
 
