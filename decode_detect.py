@@ -67,6 +67,8 @@ class Detection:
 
 
 def _tokens(stem: str) -> list[str]:
+    # β stands for Beta in names such as βmax, βcam or Super β.
+    stem = stem.replace("β", "BETA").replace("Β", "BETA")
     raw = [t for t in re.split(r"[^A-Z0-9]+", stem.upper()) if t]
     # Join split spellings: S-VHS, U-Matic, Hi-8, Video 8, Type C, Super Beta.
     joined: list[str] = []
@@ -150,8 +152,9 @@ SYSTEM_LABELS = {
 FORMAT_LABELS = {
     "VHS": "VHS",
     "SVHS": "S-VHS",
-    "BETAMAX": "Betamax",
-    "SUPERBETA": "SuperBeta",
+    "BETAMAX": "βmax",
+    "SUPERBETA": "Super β",
+    "BETACAM": "βcam",
     "VIDEO8": "Video8",
     "HI8": "Hi8",
     "UMATIC": "U-matic",
