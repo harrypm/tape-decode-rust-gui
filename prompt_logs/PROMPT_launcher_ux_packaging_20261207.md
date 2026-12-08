@@ -1,4 +1,4 @@
-# Prompt Log — Launcher UX, auto MT, AAA RF rate, packaging, v4.4.0
+# Prompt Log — Launcher UX, auto MT, AAA RF rate, packaging, v4.3.0 re-cut
 **Dates:** 2026-12-07 to 2026-12-08
 **Repo:** /home/harry/tape-decode-rust (fork: harrypm/tape-decode-rust-gui), master
 
@@ -19,6 +19,10 @@
 8. Commit, push, release; new screenshots attached to the release.
 9. Remove the text at the bottom of the form; re-cut the release.
 10. Screenshots in dark mode (project rule); clean up logs / docs in the repo.
+11. Downloads table in the release notes (generator + workflow).
+12. Full tape format names, a hard rule not to alter them (1" Type-B,
+    1" Type-C, 2" Quad; S-VHS rather than Super VHS).
+13. Re-cut v4.3.0 with the fixes instead of a v4.4.0.
 
 ## Findings
 - `rfSourceSampleRate` was already written in Hz; the gap was that the rate
@@ -51,13 +55,15 @@
 - Later: dark-mode screenshots + project rule; logs and restore points moved
   out of the repository root.
 
-## Release v4.4.0
-Tag on `c511d3f` (moved there from `fef7346` after cancelling that run before
-any release existed). Run 48006104513: all six builds and the release job
-passed; the installer and .deb steps ran in CI for the first time. Assets:
-zips, AppImages, DMGs, amd64/arm64 `.deb`, x86_64/arm64 `_setup.exe`,
-tbc-tools v3.3.2. Screenshots attached as `decode-rust-gui_4.4.0_*.png` and
-shown at the top of the release notes (replaced with the dark renders).
+## Release
+A v4.4.0 was cut (tag moved once, from fef7346 to c511d3f, before a release
+existed) and published from run 48006104513. Its first CI run of the
+installer / .deb steps passed. Later, after the dark screenshots, the
+Downloads table and the full format names, it was deleted and re-tagged at
+e0b2c45, and that rebuild was cancelled: the user wanted v4.3.0 re-cut
+instead, with no v4.4.0. v4.3.0 (release and tag) was deleted and re-tagged
+on current master. Its hand-written Highlights were restored on top of the
+generated notes (Downloads, Screenshots, changelog).
 
 ## MT memory measurements (PAL_HI8, 40 MHz, 36-thread host)
 | threads | distance | peak RSS |
