@@ -539,3 +539,131 @@ def load_profiles() -> list[str]:
     except Exception:
         pass
     return []
+
+
+# --- Automatic --mt-distance-size -------------------------------------------
+#
+# Each MT worker starts `distance` fields after the previous one, and the shared
+# input buffer spans the live workers, so it holds about threads x distance
+# fields of f32 RF. Measured steady-state peak RSS (PAL Hi8, 40 MHz, 800k
+# samples/field; 16 threads x 80 fields peaked at 4.2 GB over three minutes):
+#     ~0.8 GB + ~50 MB per thread + ~2.8 bytes per sample per thread per field.
+# The per-segment cost of a stitch (a warm-up field, the overlap matches and a
+# hand-off margin, about 6 fields) makes short distances wasteful, and with
+# fewer segments than threads cores sit idle.
+MT_BASE_BYTES = 800 * 1024**2
+MT_THREAD_BYTES = 50 * 1024**2
+MT_SAMPLE_BYTES = 2.8
+MT_MEMORY_SHARE = 0.5
+MT_DISTANCE_MIN = 10
+MT_DISTANCE_MAX = 120
+MT_SEGMENTS_PER_THREAD = 2
+
+RAW_SAMPLE_BYTES = {"u8": 1, "s8": 1, "s16le": 2, "u16le": 2, "f32le": 4}
+
+
+def available_memory_bytes() -> Optional[int]:
+    """Memory available to a new process, or None when it cannot be read."""
+    try:
+        if sys.platform.startswith("linux"):
+            with open("/proc/meminfo", encoding="ascii") as meminfo:
+                for line in meminfo:
+                    if line.startswith("MemAvailable:"):
+                        return int(line.split()[1]) * 1024
+        elif os.name == "nt":
+            class MemoryStatusEx(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            status = MemoryStatusEx()
+            status.dwLength = ctypes.sizeof(MemoryStatusEx)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):  # type: ignore[attr-defined]
+                return int(status.ullAvailPhys)
+        elif sys.platform == "darwin":
+            # macOS keeps most free memory as reclaimable cache; count about
+            # half of physical memory as available.
+            total = subprocess.run(
+                ["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, timeout=5
+            ).stdout.strip()
+            return int(total) // 2 if total else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return None
+
+
+def flac_streaminfo(path: str) -> Optional[tuple[float, int]]:
+    """(RF rate in MHz, total samples) from a FLAC capture's STREAMINFO, which
+    records kHz as Hz (40 MHz is written as 40000 Hz). Total samples is 0
+    when the header does not state it."""
+    try:
+        with open(path, "rb") as stream:
+            head = stream.read(26)
+    except OSError:
+        return None
+    if len(head) < 26 or head[:4] != b"fLaC" or head[4] & 0x7F != 0:
+        return None
+    rate = (head[18] << 12) | (head[19] << 4) | (head[20] >> 4)
+    total = ((head[21] & 0x0F) << 32) | int.from_bytes(head[22:26], "big")
+    return (rate / 1000.0, total) if rate else None
+
+
+def input_sample_count(path: str, input_format: str) -> Optional[int]:
+    """Samples in an RF capture, when the file states or implies it."""
+    if not path or path == "-":
+        return None
+    if input_format == "flac":
+        info = flac_streaminfo(path)
+        if not info or not info[1]:
+            return None
+        # Capture tools that stream FLAC may leave a stale count in the header.
+        # FLAC never stores more than the raw samples, so a file bigger than
+        # that has a wrong count.
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            return None
+        return info[1] if size <= info[1] * 4 + (1 << 20) else None
+    width = RAW_SAMPLE_BYTES.get(input_format)
+    try:
+        return os.path.getsize(path) // width if width else None
+    except OSError:
+        return None
+
+
+def mt_peak_bytes(threads: int, distance: int, samples_per_field: float) -> float:
+    return (
+        MT_BASE_BYTES
+        + MT_THREAD_BYTES * threads
+        + MT_SAMPLE_BYTES * samples_per_field * threads * distance
+    )
+
+
+def auto_mt_distance_size(
+    threads: int,
+    samples_per_field: float,
+    memory_bytes: Optional[int],
+    total_fields: Optional[int] = None,
+) -> int:
+    """The largest distance up to MT_DISTANCE_MAX that keeps the estimated
+    peak within MT_MEMORY_SHARE of available memory and leaves every thread at
+    least MT_SEGMENTS_PER_THREAD segments of the input."""
+    threads = max(1, threads)
+    distance = MT_DISTANCE_MAX
+    if memory_bytes:
+        budget = memory_bytes * MT_MEMORY_SHARE - MT_BASE_BYTES - MT_THREAD_BYTES * threads
+        per_field = MT_SAMPLE_BYTES * samples_per_field * threads
+        distance = min(distance, int(budget // per_field) if budget > 0 else 0)
+    if total_fields:
+        distance = min(distance, total_fields // (threads * MT_SEGMENTS_PER_THREAD))
+    if distance >= 20:
+        distance -= distance % 10
+    return max(MT_DISTANCE_MIN, distance)

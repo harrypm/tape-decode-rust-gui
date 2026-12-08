@@ -177,6 +177,14 @@ SPEED_LABELS = {
 BASE_SPEED_LABELS = {"UMATIC": "Low band"}
 
 
+# Systems on 525-line, 59.94 Hz timing; every other system runs 50 fields/s.
+SYSTEMS_525 = {"NTSC", "MPAL", "NLINHA"}
+
+
+def field_rate_hz(system: str) -> float:
+    return 60000 / 1001 if system in SYSTEMS_525 else 50.0
+
+
 def ordered(parts: Sequence[str], labels: dict[str, str]) -> list[str]:
     rank = {key: i for i, key in enumerate(labels)}
     return sorted(set(parts), key=lambda p: (rank.get(p, len(rank)), p))

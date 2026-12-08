@@ -18,6 +18,11 @@ from decode_version import VERSION
 from decode_runtime import (
     MICROARCH_AUTO,
     MICROARCH_LEVELS,
+    auto_mt_distance_size,
+    available_memory_bytes,
+    flac_streaminfo,
+    input_sample_count,
+    mt_peak_bytes,
     build_tape_decode_command,
     child_environment,
     host_dll_search_path,
@@ -658,6 +663,12 @@ class DecodeLauncherWindow(QWidget):
         self.mt_distance_size_spin = QSpinBox()
         self.mt_distance_size_spin.setRange(1, 1000000)
         self.mt_distance_size_spin.setValue(80)
+        self.mt_distance_auto_check = QCheckBox("Auto")
+        self.mt_distance_auto_check.setChecked(True)
+        self.mt_distance_auto_check.setToolTip(
+            "Size --mt-distance-size from available memory, the thread count,\n"
+            "the RF sample rate, the system's field rate and the input length."
+        )
 
         self.include_chroma_check = QCheckBox("Write chroma output (_chroma.tbc)")
         self.include_chroma_check.setChecked(True)
@@ -766,7 +777,11 @@ class DecodeLauncherWindow(QWidget):
         launch_layout.addWidget(QLabel("Threads (0 = serial)"), 6, 0)
         launch_layout.addWidget(self.threads_spin, 6, 1)
         launch_layout.addWidget(QLabel("MT distance size"), 6, 2)
-        launch_layout.addWidget(self.mt_distance_size_spin, 6, 3)
+        distance_row = QHBoxLayout()
+        distance_row.setContentsMargins(0, 0, 0, 0)
+        distance_row.addWidget(self.mt_distance_size_spin, 1)
+        distance_row.addWidget(self.mt_distance_auto_check)
+        launch_layout.addLayout(distance_row, 6, 3)
 
         launch_layout.addWidget(QLabel("x86-64 microarch level"), 7, 0)
         launch_layout.addWidget(self.microarch_combo, 7, 1, 1, 2)
@@ -877,6 +892,7 @@ class DecodeLauncherWindow(QWidget):
         self.input_format_combo.currentIndexChanged.connect(self._refresh_tool_state)
         self.threads_spin.valueChanged.connect(self._refresh_tool_state)
         self.mt_distance_size_spin.valueChanged.connect(self._refresh_tool_state)
+        self.mt_distance_auto_check.toggled.connect(self._refresh_tool_state)
         self.include_chroma_check.toggled.connect(self._refresh_tool_state)
         self.include_metadata_check.toggled.connect(self._refresh_tool_state)
         self.ire0_adjust_combo.currentIndexChanged.connect(self._refresh_tool_state)
@@ -966,7 +982,6 @@ class DecodeLauncherWindow(QWidget):
             self.frequency_edit,
             self.input_format_combo,
             self.threads_spin,
-            self.mt_distance_size_spin,
             self.include_metadata_check,
             self.ire0_adjust_combo,
             self.fm_notch_combo,
@@ -992,6 +1007,11 @@ class DecodeLauncherWindow(QWidget):
         self.profile_file_edit.setEnabled(profile_file_selected)
         self.profile_file_browse_button.setEnabled(profile_file_selected)
         self.refresh_profiles_button.setEnabled(decode_selected and not profile_file_selected)
+        mt_on = decode_selected and self.threads_spin.value() > 0
+        self.mt_distance_auto_check.setEnabled(mt_on)
+        self.mt_distance_size_spin.setEnabled(mt_on and not self.mt_distance_auto_check.isChecked())
+        if mt_on and self.mt_distance_auto_check.isChecked():
+            self._apply_auto_mt_distance()
 
         self.command_preview.setText(self._terminal_preview_command(tool))
         note = tool.notes
@@ -1004,6 +1024,52 @@ class DecodeLauncherWindow(QWidget):
             detect_note = "Detected from file name: " + ", ".join(detected) + "."
             note = f"{note}\n{detect_note}" if note else detect_note
         self.note_label.setText(note)
+
+    def _input_rate_mhz(self) -> float:
+        """The RF rate the decode will use: the typed frequency, else the FLAC
+        header, else tape-decode's 40 MHz default."""
+        typed = self.frequency_edit.text().strip()
+        try:
+            return float(typed) if typed else self._header_rate_mhz() or 40.0
+        except ValueError:
+            return self._header_rate_mhz() or 40.0
+
+    def _header_rate_mhz(self) -> Optional[float]:
+        if self.input_format_combo.currentText() != "flac":
+            return None
+        info = flac_streaminfo(self.input_edit.text().strip())
+        return info[0] if info else None
+
+    def _apply_auto_mt_distance(self) -> None:
+        threads = self.threads_spin.value()
+        rate_mhz = self._input_rate_mhz()
+        if self.use_profile_file_check.isChecked():
+            system = ""
+        else:
+            system = decode_detect.split_profile_name(self.profile_selector.profile())[0]
+        field_rate = decode_detect.field_rate_hz(system)
+        samples_per_field = rate_mhz * 1e6 / field_rate
+        memory = available_memory_bytes()
+        samples = input_sample_count(
+            self.input_edit.text().strip(), self.input_format_combo.currentText()
+        )
+        total_fields = int(samples / samples_per_field) if samples else None
+        distance = auto_mt_distance_size(threads, samples_per_field, memory, total_fields)
+        self.mt_distance_size_spin.blockSignals(True)
+        self.mt_distance_size_spin.setValue(distance)
+        self.mt_distance_size_spin.blockSignals(False)
+        peak_gb = mt_peak_bytes(threads, distance, samples_per_field) / 1024**3
+        lines = [
+            f"Auto: {distance} fields",
+            f"{threads} threads, {rate_mhz:g} MHz at {field_rate:g} fields/s "
+            f"({samples_per_field / 1000:.0f}k samples/field)",
+            f"Estimated peak memory {peak_gb:.1f} GB",
+        ]
+        if memory:
+            lines.append(f"Available memory {memory / 1024**3:.1f} GB (half is budgeted)")
+        if total_fields:
+            lines.append(f"Input length {total_fields} fields")
+        self.mt_distance_size_spin.setToolTip("\n".join(lines))
 
     def _apply_chroma_check_state(self, decode_selected: bool, composite: bool) -> None:
         check = self.include_chroma_check
