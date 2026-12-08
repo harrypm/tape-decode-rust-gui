@@ -23,6 +23,8 @@
    βcam (no Betacam profile exists yet); file-name detection reads β as Beta.
 10. (2026-12-08) Commit and push to master and make a new release; add new
     screenshots and attach them to the release.
+11. Remove the extra text at the bottom (the note under the terminal
+    preview); commit, push and cut the release after the fix.
 
 ## Findings
 - `rfSourceSampleRate` was already written in Hz and AAA reads it correctly;
@@ -67,9 +69,18 @@ smoke-tested offscreen (profile list, detection, auto MT) before committing.
 - docs: README, dev note, layout check script, rendered screenshots
   (`docs/images/`, `scripts/dev/render_launcher_screenshots.py`).
 - This log.
+- `c511d3f` feat(launcher): drop the note text under the form. Tool
+  description -> Tool dropdown tooltip, detection result -> Detect checkbox
+  tooltip, CVBS explanation already on the chroma checkbox; screenshots
+  re-rendered. The first v4.4.0 run (on fef7346) was cancelled before any
+  release existed and the tag was moved to c511d3f.
 
-Release: tag `v4.4.0` triggers `build.yml` (builds, release with generated
-notes, assets). Screenshots uploaded to the release as extra assets.
+Release: tag `v4.4.0` (c511d3f) triggered `build.yml`: all six builds and the
+release job passed (run 48006104513). Published with generated
+notes and assets: zips, AppImages, DMGs, both `.deb`s and both Windows
+`_setup.exe` installers (first CI run of the installer / deb steps). The three
+screenshots are attached as `decode-rust-gui_4.4.0_*.png` and shown at the top
+of the release notes.
 
 ### Contents of the round
 - System / Format / Speed `ProfileSelector` (decode_detect owns the name
