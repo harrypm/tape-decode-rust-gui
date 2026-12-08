@@ -58,6 +58,7 @@ jobs:
             VERSION="$(bash scripts/ci/git-version.sh)"
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          printf 'VERSION = "%s"\n' "${VERSION#v}" > decode_version.py
 
       - name: Build tape-decode binary (single)
         if: matrix.arch != 'x86_64'
