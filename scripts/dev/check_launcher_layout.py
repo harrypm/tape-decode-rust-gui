@@ -66,7 +66,7 @@ steps = [
     ("system 405-line", lambda: pick(selector.system_combo, "405-line")),
     (
         "PAL Quadruplex (composite)",
-        lambda: (pick(selector.system_combo, "PAL"), pick(selector.format_combo, "Quadruplex")),
+        lambda: (pick(selector.system_combo, "PAL"), pick(selector.format_combo, '2" Quad')),
     ),
     (
         "file-name detection",

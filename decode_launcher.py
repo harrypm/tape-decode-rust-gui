@@ -500,6 +500,12 @@ class ProfileSelector(QWidget):
         for combo in (self.system_combo, self.format_combo, self.speed_combo):
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             combo.setMinimumContentsLength(8)
+        # Format is as wide as its longest full tape format name.
+        metrics = self.format_combo.fontMetrics()
+        frame = self.format_combo.minimumSizeHint().width() - 8 * metrics.horizontalAdvance("x")
+        self.format_combo.setMinimumWidth(
+            frame + max(metrics.horizontalAdvance(label) for label in decode_detect.FORMAT_LABELS.values())
+        )
         self.system_combo.setToolTip("Broadcast system / line standard")
         self.format_combo.setToolTip("Tape format")
         self.speed_combo.setToolTip("Recording speed or format variant")
@@ -508,8 +514,9 @@ class ProfileSelector(QWidget):
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        for combo in (self.system_combo, self.format_combo, self.speed_combo):
-            layout.addWidget(combo, 1)
+        layout.addWidget(self.system_combo)
+        layout.addWidget(self.format_combo, 1)
+        layout.addWidget(self.speed_combo)
         layout.addWidget(self.name_label)
 
         self.system_combo.currentIndexChanged.connect(lambda _i: self._on_part_changed(0))

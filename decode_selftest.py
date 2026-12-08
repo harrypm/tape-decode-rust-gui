@@ -33,6 +33,27 @@ from pathlib import Path
 from decode_runtime import bundle_dir, child_environment, isolate_qt_environment
 
 
+# The Format dropdown's full tape format names. Fixed by project rule: change
+# them only when the user asks for that change, here and in decode_detect.
+FULL_FORMAT_NAMES = {
+    "VHS": "VHS",
+    "SVHS": "Super VHS",
+    "BETAMAX": "Betamax (β)",
+    "SUPERBETA": "SuperBeta (β)",
+    "BETACAM": "Betacam (β)",
+    "VIDEO8": "Video8",
+    "HI8": "Hi8",
+    "UMATIC": "U-matic",
+    "VIDEO2000": "Video 2000",
+    "VCR": "Philips VCR",
+    "EIAJ": "EIAJ Type I",
+    "TYPEB": '1" Type-B',
+    "TYPEC": '1" Type-C',
+    "QUADRUPLEX": '2" Quad',
+    "VHD": "VHD (Video High Density)",
+}
+
+
 def _isolation_failures(library_paths: list[str]) -> list[str]:
     """Check a frozen bundle against the host in both directions."""
     bundle = bundle_dir()
@@ -132,6 +153,20 @@ def run_selftest() -> int:
             failures.append(f"file-name detection: unexpected {found}")
     except Exception as exc:  # noqa: BLE001
         failures.append(f"file-name detection: {exc}")
+
+    # 6) Tape format names are fixed full names (project rule, CLAUDE.md).
+    try:
+        from decode_detect import FORMAT_LABELS
+
+        if FORMAT_LABELS != FULL_FORMAT_NAMES:
+            changed = sorted(
+                key
+                for key in FULL_FORMAT_NAMES.keys() | FORMAT_LABELS.keys()
+                if FORMAT_LABELS.get(key) != FULL_FORMAT_NAMES.get(key)
+            )
+            failures.append(f"tape format names altered: {', '.join(changed)}")
+    except Exception as exc:  # noqa: BLE001
+        failures.append(f"tape format names: {exc}")
 
     if failures:
         for item in failures:

@@ -362,15 +362,15 @@ The launcher defaults to guided `tape-decode decode` command creation and can al
 
 ### Using the launcher
 
-<img width="600" alt="Format dropdown with the Beta family shown as βmax and Super β" src="docs/images/launcher-format-dark.png" />
+<img width="600" alt="Format dropdown with the full tape format names" src="docs/images/launcher-format-dark.png" />
 
-> System / Format / Speed dropdowns: `NTSC_βmax_HiFi_Tape_01_40msps.flac` selected NTSC / βmax / HiFi from its name.
+> System / Format / Speed dropdowns: `NTSC_βmax_HiFi_Tape_01_40msps.flac` selected NTSC / Betamax (β) / HiFi from its name.
 
 <img width="600" alt="Update menu" src="docs/images/launcher-update-menu-dark.png" />
 
 > The Update menu.
 
-- **Profile**: pick the tape with three linked dropdowns, **System** (PAL, NTSC, SECAM, MESECAM, PAL-M, N-Linha, 405-line, 819-line), **Format** (VHS, S-VHS, βmax, Super β, Video8, Hi8, U-matic, ...; the Beta family is shown with β) and **Speed** (SP, LP, EP / SLP, VP, ET, HiFi, U-matic low/high band). Each dropdown only offers what exists for the choices to its left; the resulting profile name is shown beside them. Tick **Use profile JSON file** to swap the dropdowns for a profile JSON path.
+- **Profile**: pick the tape with three linked dropdowns, **System** (PAL, NTSC, SECAM, MESECAM, PAL-M, N-Linha, 405-line, 819-line), **Format** (full names: VHS, Super VHS, Betamax (β), SuperBeta (β), Video8, Hi8, U-matic, Video 2000, Philips VCR, EIAJ Type I, 1" Type-B, 1" Type-C, 2" Quad, VHD (Video High Density)) and **Speed** (SP, LP, EP / SLP, VP, ET, HiFi, U-matic low/high band). Each dropdown only offers what exists for the choices to its left; the resulting profile name is shown beside them. Tick **Use profile JSON file** to swap the dropdowns for a profile JSON path.
 - **Detect profile/format from file name** (on by default): choosing an input such as `VHS_NTSC_LP_Tape_02.flac`, `NTSC_βmax_HiFi.flac` or `PAL U-Matic SP 28.6msps.u8` sets the profile, the input format (from the extension) and the sample rate (from an `NNmsps` / `NNMHz` token). Parts the name leaves out are kept from the current selection, and a frequency you typed is never replaced.
 - **Frequency** left blank uses the rate in a FLAC capture's header (FLAC stores 40 MHz as 40000 Hz), else 40 MHz. The rate is written to the `.tbc.json` as `videoParameters.rfSourceSampleRate` in Hz, which tbc-tools' audio alignment reads.
 - **MT distance size → Auto** (on by default) sizes `--mt-distance-size` from available memory, the thread count, the sample rate, the system's field rate and the input length; hover it to see the working and the estimated peak memory. Untick Auto to set it by hand.

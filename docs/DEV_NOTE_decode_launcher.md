@@ -44,10 +44,16 @@ when the composed name changes. A new system, format or speed needs no code:
 it shows under its profile-name spelling. To give it a readable label or a
 place in the order, add it to `SYSTEM_LABELS`, `FORMAT_LABELS` or
 `SPEED_LABELS` (dict order is display order); a format whose base profile is
-not SP goes in `BASE_SPEED_LABELS`. The Beta family is labelled with β
-(`BETAMAX` βmax, `SUPERBETA` Super β, `BETACAM` βcam, ready for a Betacam
-profile). A new 525-line system goes in
+not SP goes in `BASE_SPEED_LABELS`. A new 525-line system goes in
 `SYSTEMS_525`, which sets its field rate for the MT model.
+
+Format labels are full tape format names and are fixed by a hard project rule
+(CLAUDE.md): VHS, Super VHS, Betamax (β), SuperBeta (β), Betacam (β), Video8,
+Hi8, U-matic, Video 2000, Philips VCR, EIAJ Type I, 1" Type-B, 1" Type-C,
+2" Quad, VHD (Video High Density). `decode_selftest` compares
+`FORMAT_LABELS` against `FULL_FORMAT_NAMES` and fails on any difference;
+change both only when explicitly asked, and give a new format its full name
+in both.
 
 ## File-name detection
 
@@ -55,7 +61,7 @@ profile). A new 525-line system goes in
 and frequency. The stem is upper-cased and split on non-alphanumerics;
 adjacent tokens that spell a known alias are joined (`S-VHS`, `U-Matic`,
 `Hi-8`, `Video 8`, `Type C`, `PAL-M`). β is read as "Beta" first, so `βmax`,
-`βcam` and `Super β` match like their spelled-out names. The first token that is a system, the
+`βcam`, `Super β` and the dropdown spellings (`Betamax (β)`) match. The first token that is a system, the
 first that is a format and any speed tokens are matched (`SLP` means EP), and
 missing parts come from the current profile. The first speed that forms a
 real profile wins, else the base profile. Numeric systems (405, 819) are never
@@ -85,8 +91,11 @@ The form must not move while it is used. The rules that keep it still:
   policy instead of hiding and showing rows (profile selector ⇄ profile JSON
   path, Refresh profiles ⇄ Profile JSON… button).
 - The profile selector has no captions: the three dropdowns (tooltips name
-  them) and the resolved profile name share one row. Captions beside the boxes
-  pushed the minimum window width to 1009 px; without them it is 841 px.
+  them) and the resolved profile name share one row; captions beside the
+  boxes would push the minimum window width past 1000 px. System and Speed
+  are eight characters wide; Format is as wide as its longest full name
+  (measured in pixels, not characters) and takes the row's spare width. The
+  minimum window width is 948 px.
 - Disable rather than hide controls that do not apply (MT controls at 0
   threads, Speed with a single choice).
 

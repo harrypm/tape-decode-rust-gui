@@ -34,6 +34,7 @@ _FORMAT_ALIASES = {
     "UMATIC": "UMATIC",
     "QUAD": "QUADRUPLEX",
     "V2000": "VIDEO2000",
+    "VIDEO2000": "VIDEO2000",
     "TYPEB": "TYPEB",
     "TYPEC": "TYPEC",
 }
@@ -67,7 +68,7 @@ class Detection:
 
 
 def _tokens(stem: str) -> list[str]:
-    # β stands for Beta in names such as βmax, βcam or Super β.
+    # β stands for Beta in names such as βmax, βcam, Super β or Betamax (β).
     stem = stem.replace("β", "BETA").replace("Β", "BETA")
     raw = [t for t in re.split(r"[^A-Z0-9]+", stem.upper()) if t]
     # Join split spellings: S-VHS, U-Matic, Hi-8, Video 8, Type C, Super Beta.
@@ -149,22 +150,24 @@ SYSTEM_LABELS = {
     "405": "405-line",
     "819": "819-line",
 }
+# Full format names, fixed by project rule (CLAUDE.md): do not shorten,
+# abbreviate or restyle them. decode_selftest checks them.
 FORMAT_LABELS = {
     "VHS": "VHS",
-    "SVHS": "S-VHS",
-    "BETAMAX": "βmax",
-    "SUPERBETA": "Super β",
-    "BETACAM": "βcam",
+    "SVHS": "Super VHS",
+    "BETAMAX": "Betamax (β)",
+    "SUPERBETA": "SuperBeta (β)",
+    "BETACAM": "Betacam (β)",
     "VIDEO8": "Video8",
     "HI8": "Hi8",
     "UMATIC": "U-matic",
     "VIDEO2000": "Video 2000",
     "VCR": "Philips VCR",
-    "EIAJ": "EIAJ",
-    "TYPEB": "Type B",
-    "TYPEC": "Type C",
-    "QUADRUPLEX": "Quadruplex",
-    "VHD": "VHD",
+    "EIAJ": "EIAJ Type I",
+    "TYPEB": '1" Type-B',
+    "TYPEC": '1" Type-C',
+    "QUADRUPLEX": '2" Quad',
+    "VHD": "VHD (Video High Density)",
 }
 SPEED_LABELS = {
     "": "SP",
