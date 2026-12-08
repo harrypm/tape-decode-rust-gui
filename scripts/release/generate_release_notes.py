@@ -256,6 +256,10 @@ def component_sort_key(name: str) -> tuple[int, str]:
         return (len(preferred), name)
 
 
+# Component lists longer than this fold into a <details> dropdown.
+FOLD_AFTER = 15
+
+
 def render_changelog(changelog: Changelog) -> str:
     lines: list[str] = []
     lines.append("## What's Changed")
@@ -274,10 +278,16 @@ def render_changelog(changelog: Changelog) -> str:
         if not commits:
             continue
         lines.append(f"### {component}")
+        # Long lists fold into a dropdown so the notes stay readable.
+        folded = len(commits) > FOLD_AFTER
+        if folded:
+            lines += ["", "<details>", f"<summary>{len(commits)} changes</summary>", "<br>", ""]
         for commit in commits:
             # Escape backticks in the subject so inline code stays valid.
             safe_subject = commit.subject.replace("`", "'")
             lines.append(f"- {safe_subject} (`{commit.sha}`)")
+        if folded:
+            lines += ["", "</details>"]
         lines.append("")
 
     if changelog.truncated:
