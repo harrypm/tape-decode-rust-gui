@@ -36,6 +36,18 @@
   the commit body.
 - One commit per logical change.
 
+## Tape format names (hard rule)
+
+- The launcher's Format dropdown shows full tape format names, fixed in
+  `decode_detect.FORMAT_LABELS`: VHS, Super VHS, Betamax (β), SuperBeta (β),
+  Betacam (β), Video8, Hi8, U-matic, Video 2000, Philips VCR, EIAJ Type I,
+  1" Type-B, 1" Type-C, 2" Quad, VHD (Video High Density).
+- Do not alter them: no shortening, abbreviating, restyling or swapping in
+  symbols. Change one only when the user explicitly asks for that change,
+  and then change `FULL_FORMAT_NAMES` in `decode_selftest.py` with it; the
+  self-test fails otherwise.
+- A new format gets its full name added to both.
+
 ## Launcher screenshots and docs
 
 - Screenshot examples of the launcher are dark mode: render them with
