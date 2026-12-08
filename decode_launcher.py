@@ -50,7 +50,9 @@ try:
         QLineEdit,
         QMessageBox,
         QPushButton,
+        QSizePolicy,
         QSpinBox,
+        QStackedWidget,
         QStyleFactory,
         QVBoxLayout,
         QWidget,
@@ -693,7 +695,10 @@ class DecodeLauncherWindow(QWidget):
         # Frequency text last filled in from a file name, so a later input can
         # replace it without overwriting a value the user typed.
         self._auto_frequency = ""
-        self._detect_note = ""
+        # What the last file-name detection set: the profile (shown only
+        # while the selector is in use) and the other fields it filled in.
+        self._detected_profile = ""
+        self._detected_fields: list[str] = []
 
         # Composite (CVBS) profile detection state: whether the currently
         # selected profile decodes the whole composite into the luma output
@@ -734,55 +739,65 @@ class DecodeLauncherWindow(QWidget):
         launch_layout.addWidget(self.output_edit, 2, 1, 1, 2)
         launch_layout.addWidget(self.output_browse_button, 2, 3)
 
+        # The profile slot shows either the System / Format / Speed selector
+        # or, with "Use profile JSON file" ticked, the JSON path: one row,
+        # same size either way, so nothing below moves.
+        self.profile_stack = QStackedWidget()
+        self.profile_stack.addWidget(self.profile_selector)
+        self.profile_stack.addWidget(self.profile_file_edit)
+        self.profile_button_stack = QStackedWidget()
+        self.profile_button_stack.addWidget(self.refresh_profiles_button)
+        self.profile_button_stack.addWidget(self.profile_file_browse_button)
+        for stack in (self.profile_stack, self.profile_button_stack):
+            stack.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         launch_layout.addWidget(QLabel("Profile"), 3, 0)
-        launch_layout.addWidget(self.profile_selector, 3, 1, 1, 2)
-        launch_layout.addWidget(self.refresh_profiles_button, 3, 3)
+        launch_layout.addWidget(self.profile_stack, 3, 1, 1, 2)
+        launch_layout.addWidget(self.profile_button_stack, 3, 3)
 
         launch_layout.addWidget(self.use_profile_file_check, 4, 0, 1, 2)
         launch_layout.addWidget(self.detect_from_name_check, 4, 2, 1, 2)
 
-        launch_layout.addWidget(QLabel("Profile file"), 5, 0)
-        launch_layout.addWidget(self.profile_file_edit, 5, 1, 1, 2)
-        launch_layout.addWidget(self.profile_file_browse_button, 5, 3)
+        launch_layout.addWidget(QLabel("Frequency (MHz)"), 5, 0)
+        launch_layout.addWidget(self.frequency_edit, 5, 1)
+        launch_layout.addWidget(QLabel("Input format"), 5, 2)
+        launch_layout.addWidget(self.input_format_combo, 5, 3)
 
-        launch_layout.addWidget(QLabel("Frequency (MHz)"), 6, 0)
-        launch_layout.addWidget(self.frequency_edit, 6, 1)
-        launch_layout.addWidget(QLabel("Input format"), 6, 2)
-        launch_layout.addWidget(self.input_format_combo, 6, 3)
+        launch_layout.addWidget(QLabel("Threads (0 = serial)"), 6, 0)
+        launch_layout.addWidget(self.threads_spin, 6, 1)
+        launch_layout.addWidget(QLabel("MT distance size"), 6, 2)
+        launch_layout.addWidget(self.mt_distance_size_spin, 6, 3)
 
-        launch_layout.addWidget(QLabel("Threads (0 = serial)"), 7, 0)
-        launch_layout.addWidget(self.threads_spin, 7, 1)
-        launch_layout.addWidget(QLabel("MT distance size"), 7, 2)
-        launch_layout.addWidget(self.mt_distance_size_spin, 7, 3)
+        launch_layout.addWidget(QLabel("x86-64 microarch level"), 7, 0)
+        launch_layout.addWidget(self.microarch_combo, 7, 1, 1, 2)
+        launch_layout.addWidget(self.microarch_locate_button, 7, 3)
 
-        launch_layout.addWidget(QLabel("x86-64 microarch level"), 8, 0)
-        launch_layout.addWidget(self.microarch_combo, 8, 1, 1, 2)
-        launch_layout.addWidget(self.microarch_locate_button, 8, 3)
-
-        launch_layout.addWidget(self.include_chroma_check, 9, 0, 1, 2)
-        launch_layout.addWidget(self.include_metadata_check, 9, 2, 1, 2)
-        launch_layout.addWidget(self.overwrite_check, 10, 0, 1, 2)
+        launch_layout.addWidget(self.include_chroma_check, 8, 0, 1, 2)
+        launch_layout.addWidget(self.include_metadata_check, 8, 2, 1, 2)
+        launch_layout.addWidget(self.overwrite_check, 9, 0, 1, 2)
         ire0_row = QHBoxLayout()
         ire0_row.setContentsMargins(0, 0, 0, 0)
         ire0_row.addWidget(QLabel("IRE0 adjust"))
         ire0_row.addWidget(self.ire0_adjust_combo, 1)
-        launch_layout.addLayout(ire0_row, 10, 2, 1, 2)
-        launch_layout.addWidget(self.debug_check, 11, 0, 1, 2)
-        launch_layout.addWidget(self.subdeemp_check, 11, 2, 1, 2)
-        launch_layout.addWidget(self.chroma_track_phase_check, 12, 0, 1, 2)
+        launch_layout.addLayout(ire0_row, 9, 2, 1, 2)
+        launch_layout.addWidget(self.debug_check, 10, 0, 1, 2)
+        launch_layout.addWidget(self.subdeemp_check, 10, 2, 1, 2)
+        launch_layout.addWidget(self.chroma_track_phase_check, 11, 0, 1, 2)
         notch_row = QHBoxLayout()
         notch_row.setContentsMargins(0, 0, 0, 0)
         notch_row.addWidget(QLabel("FM audio notch Q"))
         notch_row.addWidget(self.fm_notch_combo, 1)
-        launch_layout.addLayout(notch_row, 12, 2, 1, 2)
+        launch_layout.addLayout(notch_row, 11, 2, 1, 2)
 
-        launch_layout.addWidget(QLabel("Extra arguments"), 13, 0)
-        launch_layout.addWidget(self.extra_args_edit, 13, 1, 1, 3)
+        launch_layout.addWidget(QLabel("Extra arguments"), 12, 0)
+        launch_layout.addWidget(self.extra_args_edit, 12, 1, 1, 3)
 
-        launch_layout.addWidget(QLabel("Terminal preview"), 14, 0)
-        launch_layout.addWidget(self.command_preview, 14, 1, 1, 3)
+        launch_layout.addWidget(QLabel("Terminal preview"), 13, 0)
+        launch_layout.addWidget(self.command_preview, 13, 1, 1, 3)
 
-        launch_layout.addWidget(self.note_label, 15, 0, 1, 4)
+        # Room for three lines whatever the note says, so the form keeps its height.
+        self.note_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.note_label.setFixedHeight(self.note_label.fontMetrics().lineSpacing() * 3 + 4)
+        launch_layout.addWidget(self.note_label, 14, 0, 1, 4)
 
         action_row = QHBoxLayout()
         action_row.addWidget(self.launch_button)
@@ -909,7 +924,6 @@ class DecodeLauncherWindow(QWidget):
             self.subdeemp_check,
             self.use_profile_file_check,
             self.detect_from_name_check,
-            self.refresh_profiles_button,
         ):
             widget.setEnabled(decode_selected)
 
@@ -919,20 +933,24 @@ class DecodeLauncherWindow(QWidget):
         # does not apply to them.
         self._apply_chroma_check_state(decode_selected, composite)
 
+        page = 1 if self.use_profile_file_check.isChecked() else 0
+        self.profile_stack.setCurrentIndex(page)
+        self.profile_button_stack.setCurrentIndex(page)
         self.profile_selector.setEnabled(decode_selected and not profile_file_selected)
         self.profile_file_edit.setEnabled(profile_file_selected)
         self.profile_file_browse_button.setEnabled(profile_file_selected)
+        self.refresh_profiles_button.setEnabled(decode_selected and not profile_file_selected)
 
         self.command_preview.setText(self._terminal_preview_command(tool))
         note = tool.notes
         if composite:
-            note += (
-                "\nCVBS/composite profile: single combined .tbc output - the luma "
-                ".tbc contains the full composite signal, so no separate "
-                "_chroma.tbc is written."
-            )
-        if decode_selected and self._detect_note:
-            note = f"{note}\n{self._detect_note}" if note else self._detect_note
+            note += "\nCVBS/composite profile: one combined .tbc, no separate _chroma.tbc."
+        detected = list(self._detected_fields)
+        if self._detected_profile and not self.use_profile_file_check.isChecked():
+            detected.insert(0, f"profile {self._detected_profile}")
+        if decode_selected and detected:
+            detect_note = "Detected from file name: " + ", ".join(detected) + "."
+            note = f"{note}\n{detect_note}" if note else detect_note
         self.note_label.setText(note)
 
     def _apply_chroma_check_state(self, decode_selected: bool, composite: bool) -> None:
@@ -1017,19 +1035,16 @@ class DecodeLauncherWindow(QWidget):
         self._refresh_tool_state()
 
     def _apply_name_detection(self, value: str) -> None:
-        self._detect_note = ""
+        self._detected_profile = ""
+        self._detected_fields = []
         if not value.strip() or not self.detect_from_name_check.isChecked():
             return
         found = decode_detect.detect(
             value, self.profile_selector.profiles(), self.profile_selector.profile()
         )
-        applied: list[str] = []
-        if (
-            found.profile
-            and not self.use_profile_file_check.isChecked()
-            and self.profile_selector.set_profile(found.profile)
-        ):
-            applied.append(f"profile {found.profile}")
+        applied = self._detected_fields
+        if found.profile and self.profile_selector.set_profile(found.profile):
+            self._detected_profile = found.profile
         if found.input_format and self.input_format_combo.findText(found.input_format) >= 0:
             self.input_format_combo.setCurrentText(found.input_format)
             applied.append(f"input format {found.input_format}")
@@ -1041,8 +1056,6 @@ class DecodeLauncherWindow(QWidget):
         elif not found.frequency_mhz and current_freq and current_freq == self._auto_frequency:
             self.frequency_edit.clear()
             self._auto_frequency = ""
-        if applied:
-            self._detect_note = "Detected from file name: " + ", ".join(applied) + "."
 
     def _on_output_edited(self, value: str) -> None:
         self._output_manually_set = bool(value.strip())
