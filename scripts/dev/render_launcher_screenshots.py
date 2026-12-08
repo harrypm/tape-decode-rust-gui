@@ -11,7 +11,7 @@ Open dropdowns and menus are separate windows, so they are painted onto the
 window image at their anchor. Needs a built tape-decode for the profile list.
 
 Run from the repository root:
-    python3 scripts/dev/render_launcher_screenshots.py --version 4.4.0
+    python3 scripts/dev/render_launcher_screenshots.py --version 4.3.0
 """
 from __future__ import annotations
 

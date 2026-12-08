@@ -113,7 +113,7 @@ widget's position or size changes.
 The README screenshots in `docs/images/` are rendered, not captured:
 
 ```bash
-python3 scripts/dev/render_launcher_screenshots.py --version 4.4.0
+python3 scripts/dev/render_launcher_screenshots.py --version 4.3.0
 ```
 
 It renders off-screen in the launcher's own dark theme (needs a built
