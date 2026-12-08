@@ -834,11 +834,11 @@ jobs:
           set -euo pipefail
           if gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             echo "Release $RELEASE_TAG already exists; refreshing release notes."
-            gh release edit "$RELEASE_TAG" --repo "${{ github.repository }}" --notes-file release-notes.md
+            gh release edit "$RELEASE_TAG" --repo "${{ github.repository }}" --title "Tape Decode $RELEASE_TAG" --notes-file release-notes.md
           else
             gh release create "$RELEASE_TAG" \
               --repo "${{ github.repository }}" \
-              --title "$RELEASE_TAG" \
+              --title "Tape Decode $RELEASE_TAG" \
               --notes-file release-notes.md
           fi
 
