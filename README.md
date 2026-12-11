@@ -29,7 +29,7 @@ You can install for Windows / MacOS / Linux for x86 and ARM64 via self-contained
 | Linux | `decode-rust-gui-linux_<version>_<amd64\|arm64>.deb` (`sudo apt install ./decode-rust-gui-linux_*.deb`) | `decode-rust-gui-linux_<version>_<arch>.zip` (AppImage) |
 | macOS | `decode-rust-gui-macos_<version>_<arch>.dmg` | |
 
-Every package is self-contained: the launcher bundles Qt, the profiles and the `tape-decode` binary (x86-64 builds carry one per [CPU feature level](https://en.wikipedia.org/wiki/X86-64#Microarchitecture_levels) and pick the right one at run time; the level can be forced in the GUI).
+Every package is self-contained: the launcher bundles Qt, the profiles and the `tape-decode` binary (x86-64 builds carry one per [CPU feature level](https://en.wikipedia.org/wiki/X86-64#Microarchitecture_levels); Auto asks the baseline build for this CPU's level with `tape-decode cpu-level` and runs the highest build up to it. The launcher shows the level and greys out the builds the CPU cannot run; a level can still be forced).
 
 The GUI checks GitHub for a newer release at startup and from **Update → Check for updates…**; it offers to open the download page and never installs anything by itself. Turn the startup check off with **Update → Check at startup**, or set `DECODE_RUST_GUI_NO_UPDATE_CHECK=1`.
 
@@ -66,6 +66,7 @@ Commands:
   write-profile  Flatten a named profile and write it to a JSON file
   list-profiles  List the names of all embedded profiles
   compare        Compare two decode outputs
+  cpu-level      Print the highest x86-64 level this CPU and OS support
   help           Print this message or the help of the given subcommand(s)
 
 Options:
@@ -356,6 +357,20 @@ Options:
           Print help
 ```
 
+`cpu-level` (`tape-decode cpu-level --help`):
+
+```text
+Print the highest x86-64 level this CPU and OS support.
+
+Prints x86-64-v1 to x86-64-v4, or `none` on other architectures. Run it from an x86-64-v1 build: a higher build can fault before printing on a CPU below its level.
+
+Usage: tape-decode cpu-level
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
 </details>
 
 ## Decode Launcher GUI (decode-rust-gui)
@@ -411,6 +426,17 @@ python3 decode.py decode --profile PAL_VHS --luma-out out.tbc capture.flac
 - Windows installer (Inno Setup): `resources/windows/decode-rust-gui.iss`
 - Shared Git version resolver (MISRC-style): `scripts/ci/git-version.sh`
 - Launcher version: CI writes the build version into `decode_version.py` before packaging; source runs report `dev` and never prompt for updates.
+
+x86-64 level builds, as CI makes them: one per level with `-C target-cpu` (`x86-64`, `x86-64-v2`, `x86-64-v3`, `x86-64-v4`), which enables the level's whole feature set (FMA, BMI, ...), on the nightly toolchain, which turns on the portable-SIMD kernels. CI passes the CPU through `--config "target.<triple>.rustflags=[...]"` so it adds to `.cargo/config.toml`'s per-target flags rather than replacing them:
+
+```bash
+for level in v1 v2 v3 v4; do
+  cpu=$([ "$level" = v1 ] && echo x86-64 || echo "x86-64-$level")
+  CARGO_TARGET_DIR="target-x86-64-$level" cargo +nightly build --release \
+    --target x86_64-unknown-linux-gnu --bin tape-decode \
+    --config "target.x86_64-unknown-linux-gnu.rustflags=[\"-C\", \"target-cpu=$cpu\"]"
+done
+```
 
 Linux local packaging sequence (matching CI workflow):
 

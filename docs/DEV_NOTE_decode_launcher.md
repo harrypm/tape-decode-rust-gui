@@ -11,7 +11,7 @@ and updated. User-facing behaviour is in the README ("Decode Launcher GUI").
 | `decode.py` | Entry point / dispatcher: no args or a launcher alias opens the GUI, `--selftest` runs the self-test, anything else is passed to `tape-decode`. | no |
 | `decode_launcher.py` | The window: form, `ProfileSelector`, menu bar, command building, launching in a terminal, update-check UI. | yes |
 | `decode_detect.py` | Profile-name split/join, display labels and ordering for System / Format / Speed, field rate per system, file-name detection. | no |
-| `decode_runtime.py` | `tape-decode` binary resolution (bundle, microarch levels), Qt environment isolation, profile listing, composite-profile probe, the auto MT distance model, available memory, FLAC STREAMINFO parsing. | no |
+| `decode_runtime.py` | `tape-decode` binary resolution (bundle, microarch levels from the CPU's real level), Qt environment isolation, profile listing, composite-profile probe, the auto MT distance model, available memory, FLAC STREAMINFO parsing. | no |
 | `decode_update.py` | GitHub latest-release query and version comparison (stdlib only). | no |
 | `decode_version.py` | `VERSION`; `"dev"` in the repo, overwritten by CI before packaging. | no |
 | `decode_selftest.py` | `--selftest`: Qt plugin load + isolation, bundled binary, CVBS detection, file-name detection, update module import. CI runs it on every bundle. | yes |
@@ -133,6 +133,36 @@ It renders off-screen in the launcher's own dark theme (needs a built
 `tape-decode` for the profile list), and paints the open Format dropdown and
 Update menu onto the window image. Re-run it after a visible form change and
 attach the images to the release.
+
+## Build selection (x86-64 levels)
+
+x86-64 bundles carry one `tape-decode` per psABI level (`target-x86-64-vN`).
+Auto picks one from the CPU's real level:
+
+1. `decode_runtime.host_microarch_level` runs `tape-decode cpu-level`, asking
+   the v1 build first (then unlevelled builds, then higher levels in rising
+   order), since a build above the CPU's level can fault before it answers.
+   `cpu-level` uses the standard library's runtime detection: CPUID for the
+   level's full feature list, and XGETBV for the OS saving AVX / AVX-512
+   state. The answer is cached for the session.
+2. Auto tries the builds from that level down, each checked once with
+   `list-profiles`. Builds above the CPU's level are never run.
+3. If no build answers `cpu-level` (one predating it), Auto falls back to
+   trying every level from the top with the `list-profiles` check.
+
+The launcher names the level in the Auto entry ("Auto (x86-64-v3 on this
+CPU)") and greys out higher levels; an explicit level, or
+`TAPE_DECODE_MICROARCH`, still forces a build.
+
+The builds must use `-C target-cpu=x86-64[-vN]` on nightly, as upstream's CI
+does. Measured on an i9-7980XE (`PAL_HI8`, single thread, 60 s): a v3 build
+with only `-C target-feature=+avx,+avx2` wrote 138 MB, against 377 MB with
+`-C target-cpu=x86-64-v3` on stable and 412-416 MB on nightly. Without FMA in
+the feature set every `mul_add` becomes a call into compiler_builtins'
+software `fma`; stable compiles out the `nightly_portable_simd` kernels.
+`[profile.release] codegen-units = 1` keeps the hot kernels' code generation
+from shifting with unrelated edits (one edit that only touched filter design
+measured 7-11 % slower under the default 16 units, and 2 % faster under one).
 
 ## Thread count
 
