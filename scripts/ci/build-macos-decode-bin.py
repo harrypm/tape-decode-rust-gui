@@ -55,7 +55,8 @@ def _resolve_tape_decode_bin() -> Path:
 def _discover_level_binaries() -> list[tuple[Path, str]]:
     """Find per-level optimized binaries laid out as target-x86-64-vN/<triple>/release/...
 
-    Returns (src_path, dest_rel) suitable for --add-binary.
+    Returns (src_path, dest_dir) for --add-binary, whose destination is the
+    directory the file goes in: the binary lands at <dest_dir>/<bin_name>.
     """
     bin_name = _binary_name()
     repo_root = Path.cwd()
@@ -64,7 +65,7 @@ def _discover_level_binaries() -> list[tuple[Path, str]]:
         for tri in _TRIPLES:
             p = repo_root / f"target-{lvl}" / tri / "release" / bin_name
             if p.is_file():
-                dest = f"target-{lvl}/{tri}/release/{bin_name}"
+                dest = f"target-{lvl}/{tri}/release"
                 results.append((p.resolve(), dest))
                 break
     return results
