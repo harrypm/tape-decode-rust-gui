@@ -71,8 +71,21 @@ sets the frequency.
 
 In the window, detection never replaces a frequency the user typed: it only
 fills an empty field or one it filled itself (`_auto_frequency`). The Detect
-checkbox's tooltip lists what was set; the profile part is listed only while
-the selector (not profile JSON) is in use.
+checkbox's tooltip lists what was set.
+
+## Params JSON
+
+**Use params JSON file** adds `--params-file <JSON>` to the command: a
+vhs-decode `--params_file` JSON (`sys_params` / `rf_params` keyed by
+vhs-decode names) applied on top of the selected profile, which stays
+`--profile`. The mapping lives in `crates/tape-decode-cli/src/profiles/params.rs`
+and is documented in the README's Notes section. With a params file:
+
+- the composite probe runs `write-profile --profile X --params-file P --out -`
+  and is not cached, since the file can change between runs;
+- Auto MT distance takes the field rate from the file's `sys_params.FPS`
+  (`decode_runtime.params_field_rate_hz`, 2 × FPS) when it sets one, else from
+  the System.
 
 ## Layout rules (no shifting)
 
@@ -88,8 +101,8 @@ The form must not move while it is used. The rules that keep it still:
   checkbox's tooltip, and the composite (CVBS) explanation is the chroma
   checkbox's tooltip while it is forced off.
 - Alternatives share one slot through a `QStackedWidget` with a fixed vertical
-  policy instead of hiding and showing rows (profile selector ⇄ profile JSON
-  path, Refresh profiles ⇄ Profile JSON… button).
+  policy instead of hiding and showing rows (blank ⇄ params JSON path,
+  blank ⇄ Params JSON… button).
 - The profile selector has no captions: the three dropdowns (tooltips name
   them) and the resolved profile name share one row; captions beside the
   boxes would push the minimum window width past 1000 px. System and Speed
@@ -144,7 +157,7 @@ host, `--luma-out /dev/null`):
 Model (`decode_runtime.mt_peak_bytes`):
 `0.8 GB + 50 MB × threads + 2.8 B × samples_per_field × threads × distance`,
 with `samples_per_field = rate / field_rate` (59.94 for NTSC, PAL-M and
-N-Linha, else 50). The estimate sits at or above every measured peak.
+N-Linha, else 50; twice the params file's `FPS` when it sets one). The estimate sits at or above every measured peak.
 
 `auto_mt_distance_size` takes the largest distance up to 120 that keeps the
 estimate within half of available memory and leaves each thread at least two

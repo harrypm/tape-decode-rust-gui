@@ -90,6 +90,9 @@ Options:
       --profile-file <PROFILE_FILE>
           Path to a profile to load instead of an embedded profile
 
+      --params-file <JSON>
+          vhs-decode params JSON overriding the profile: `sys_params` and `rf_params` objects keyed by vhs-decode parameter names
+
       --frequency <FREQUENCY>
           Input RF sample rate in MHz; Hz, kHz, MHz, M, and k suffixes are accepted. Defaults to the rate in a FLAC input's header, else 40 MHz
 
@@ -310,6 +313,7 @@ Usage: tape-decode write-profile [OPTIONS] --out <OUT> <--profile <PROFILE>|--pr
 Options:
       --profile <PROFILE>            Profile key from the embedded profile table
       --profile-file <PROFILE_FILE>  Path to a JSON profile object to load instead of an embedded profile key
+      --params-file <JSON>           vhs-decode params JSON overriding the profile: `sys_params` and `rf_params` objects keyed by vhs-decode parameter names
       --overwrite                    Allow replacing an existing output file
       --out <OUT>                    Destination path for the flattened profile JSON, or `-` to write to standard output
   -h, --help                         Print help
@@ -370,12 +374,13 @@ The launcher defaults to guided `tape-decode decode` command creation and can al
 
 > The Update menu.
 
-- **Profile**: pick the tape with three linked dropdowns, **System** (PAL, NTSC, SECAM, MESECAM, PAL-M, N-Linha, 405-line, 819-line), **Format** (full names: VHS, S-VHS, Betamax (β), SuperBeta (β), Video8, Hi8, U-matic, Video 2000, Philips VCR, EIAJ Type I, 1" Type-B, 1" Type-C, 2" Quad, VHD (Video High Density)) and **Speed** (SP, LP, EP / SLP, VP, ET, HiFi, U-matic low/high band). Each dropdown only offers what exists for the choices to its left; the resulting profile name is shown beside them. Tick **Use profile JSON file** to swap the dropdowns for a profile JSON path.
+- **Profile**: pick the tape with three linked dropdowns, **System** (PAL, NTSC, SECAM, MESECAM, PAL-M, N-Linha, 405-line, 819-line), **Format** (full names: VHS, S-VHS, Betamax (β), SuperBeta (β), Video8, Hi8, U-matic, Video 2000, Philips VCR, EIAJ Type I, 1" Type-B, 1" Type-C, 2" Quad, VHD (Video High Density)) and **Speed** (SP, LP, EP / SLP, VP, ET, HiFi, U-matic low/high band). Each dropdown only offers what exists for the choices to its left; the resulting profile name is shown beside them.
+- **Use params JSON file** overrides parameters of the selected profile with a vhs-decode params JSON (`--params-file`), the same file vhs-decode's `--params_file` takes. See [Notes → Params JSON](#notes).
 - **Detect profile/format from file name** (on by default): choosing an input such as `VHS_NTSC_LP_Tape_02.flac`, `NTSC_βmax_HiFi.flac` or `PAL U-Matic SP 28.6msps.u8` sets the profile, the input format (from the extension) and the sample rate (from an `NNmsps` / `NNMHz` token). Parts the name leaves out are kept from the current selection, and a frequency you typed is never replaced.
 - **Frequency** left blank uses the rate in a FLAC capture's header (FLAC stores 40 MHz as 40000 Hz), else 40 MHz. The rate is written to the `.tbc.json` as `videoParameters.rfSourceSampleRate` in Hz, which tbc-tools' audio alignment reads.
 - **MT distance size → Auto** (on by default) sizes `--mt-distance-size` from available memory, the thread count, the sample rate, the system's field rate and the input length; hover it to see the working and the estimated peak memory. Untick Auto to set it by hand.
 - Stock decode options: **IRE0 adjust** = Back porch (`--ire0-adjust backporch`), **FM audio notch Q** = 1 (`--fm-audio-notch 1`; formats without FM audio carriers skip it), **Detect chroma track phase** on, **sub-deemphasis** on.
-- **File** menu: open input, choose output, open profile JSON, launch tbc-analyse, quit. **Update** menu: version, check for updates, check at startup, open the releases page.
+- **File** menu: open input, choose output, open params JSON, launch tbc-analyse, quit. **Update** menu: version, check for updates, check at startup, open the releases page.
 
 ### Run from source
 
@@ -523,6 +528,55 @@ cat /dev/cxadc0 \
     - \
   | mpv -
 ```
+
+## Notes
+
+<details>
+<summary>Params JSON: vhs-decode <code>--params_file</code> schema</summary>
+
+`--params-file <JSON>` (also spelled `--params_file`, as in vhs-decode) overrides parameters of the profile chosen with `--profile` or `--profile-file`. It takes the same file as vhs-decode's `--params_file`: a `sys_params` and an `rf_params` object, keyed by vhs-decode's parameter names.
+
+```json
+{
+  "sys_params": { "hsyncPulseUS": 4.8 },
+  "rf_params": { "deemph_gain": 12.0, "video_lpf_freq": 3200000, "video_rf_peak_freq": 4000000 }
+}
+```
+
+- Each key replaces that parameter of the selected profile; parameters the file leaves out keep the profile's values.
+- As in vhs-decode, a key the group does not have is reported and left unchanged. Keys of vhs-decode features tape-decode does not implement are reported as such (see below).
+- Check the result with `tape-decode write-profile --profile PAL_VHS --params-file my.json --out -`, which prints the profile the decode would use and the changes made.
+- In the launcher, tick **Use params JSON file** and drop or browse to the file; the System / Format / Speed selection stays the base. Auto MT distance uses the file's `FPS` when it sets one.
+
+vhs-decode names that tape-decode stores under another name or inside a group:
+
+| vhs-decode | tape-decode profile |
+|---|---|
+| `FPS`, `activeVideoUS`, `colorBurstUS`, `eqPulseUS`, `hsyncPulseUS`, `vsyncPulseUS`, `numPulses`, `outputZero`, `LD_VITS_whitelocs` | `sys_params.fps`, `active_video_us`, `color_burst_us`, `eq_pulse_us`, `hsync_pulse_us`, `vsync_pulse_us`, `num_pulses`, `output_zero`, `ld_vits_whitelocs` |
+| `deemph_mid`, `deemph_gain`, `deemph_q` | `decoder_params.deemph.{mid, gain, q}` |
+| `video_bpf_low`, `video_bpf_high`, `video_bpf_order` | `decoder_params.video_bpf.{low, high, order}` |
+| `boost_bpf_low`, `boost_bpf_high`, `boost_bpf_mult` | `decoder_params.boost_bpf.{low, high, mult}` |
+| `video_rf_peak_freq`, `video_rf_peak_gain`, `video_rf_peak_bandwidth` | `decoder_params.video_rf_peak.{freq, gain, bandwidth}` |
+| `fm_audio_channel_0_freq`, `fm_audio_channel_1_freq` | `decoder_params.fm_audio_channels.{channel_0_freq, channel_1_freq}` |
+| `boost_rf_linear_0`, `boost_rf_linear_20`, `start_rf_linear` | `decoder_params.boost_ramp.{rf_linear_0, rf_linear_20, start_freq}` |
+| `nonlinear_highpass_freq`, `nonlinear_highpass_limit_h`, `nonlinear_highpass_limit_l`, `nonlinear_exp_scaling`, `nonlinear_scaling_1`, `nonlinear_scaling_2`, `nonlinear_static_factor`, `nonlinear_bandpass_upper`, `nonlinear_amp_lpf_freq`, `use_sub_deemphasis` | `decoder_params.nonlinear.{highpass_freq, highpass_limit_h, highpass_limit_l, exp_scaling, scaling_1, scaling_2, static_factor, bandpass_upper, amp_lpf_freq, use_sub_deemphasis}` |
+| `nonlinear_logistic_mid`, `nonlinear_logistic_rate` | `decoder_params.nonlinear.logistic.{mid, rate}` |
+| `video_custom_luma_filters` entries `{"type": "analog" \| "highshelf" \| "lowshelf", ...}` | `{"kind": "Analog" \| "Shelf", "shelf_kind": "High" \| "Low", ...}` |
+
+All other names are the same in both (`ire0`, `hz_ire`, `vsync_ire`, `fsc_mhz`, `video_lpf_freq`, `color_under_carrier`, `chroma_bpf_upper`, `chroma_rotation`, `video_eq`, ...). A group that is off in the profile (for example `video_bpf` on VHS) is turned on by setting all of its parameters. vhs-decode's `video_eq` bands carry a `gain` that vhs-decode itself does not read; it is dropped.
+
+tape-decode parameters with no vhs-decode counterpart, named in the same style: `color_system` (`sys_params`), `chroma_offset`, `chroma_deemphasis_enabled`, `is_composite_color`, `nonlinear_bandpass_order` (`rf_params`).
+
+vhs-decode parameters tape-decode does not use (reported, not applied): `sys_params` `LD_VITS_code_slices`, `analog_audio`, `audio_lfreq`, `audio_rfreq`, `audio_rfreq_AC3`, `fieldPhases`, `firstFieldH`, `outfreq`, `outlinelen_pilot`, `pilot_mhz`; `rf_params` `MTF_basemult`, `MTF_freq`, `MTF_poledist`, `audio_filterorder`, `audio_filterwidth`, `audio_notchorder`, `audio_notchwidth`, `boost_rf_linear_double`, `deemph_tau`, `luma_carrier`, `video_bpf_high_order`, `video_bpf_low_order`, `video_bpf_supergauss`, `video_deemp`, `video_hpf_freq`, `video_hpf_order`.
+
+</details>
+
+<details>
+<summary>Metadata: System and Format in the <code>.tbc.json</code></summary>
+
+With `--profile`, the sidecar's `system` and `tapeFormat` come from the profile name (`NTSC_VHS_LP` gives NTSC / VHS). A `--profile-file` profile has no name: `system` comes from its line standard and colour system (`PAL`, `NTSC`, `MPAL` for 525-line PAL, `SECAM`, `405`, `819`) and `tapeFormat` is `custom`. A params file does not change either.
+
+</details>
 
 ## Using in your project
 
