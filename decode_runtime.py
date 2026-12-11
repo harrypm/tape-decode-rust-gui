@@ -261,7 +261,60 @@ def _dedupe_paths(paths: Iterable[Path]) -> list[Path]:
     return deduped
 
 
-def _candidate_binary_paths(level: str = MICROARCH_AUTO) -> list[Path]:
+_host_level: dict[str, Optional[str]] = {}
+
+
+def host_microarch_level() -> Optional[str]:
+    """The highest x86-64 level this CPU and OS run, as `tape-decode cpu-level`
+    reports it (CPUID plus the OS's AVX / AVX-512 state support). Builds are
+    asked lowest level first, since a higher one can fault before answering
+    on a CPU below its level. None off x86-64, or when no build answers (one
+    too old to have `cpu-level`)."""
+    if "level" in _host_level:
+        return _host_level["level"]
+    level: Optional[str] = None
+    if native_host_arch() == "x86_64":
+        for candidate in _level_probe_order():
+            try:
+                completed = subprocess.run(
+                    [str(candidate), "cpu-level"],
+                    capture_output=True,
+                    text=True,
+                    timeout=4.0,
+                    check=False,
+                    env=child_environment(),
+                )
+            except (OSError, subprocess.SubprocessError):
+                continue
+            answer = completed.stdout.strip()
+            if completed.returncode == 0 and answer in MICROARCH_LEVELS:
+                level = answer
+                break
+    _host_level["level"] = level
+    return level
+
+
+def _level_probe_order() -> list[Path]:
+    """Every tape-decode binary that exists, the x86-64-v1 builds first, then the
+    unlevelled ones (baseline builds), then the higher levels in rising order."""
+    def rank(path: Path) -> int:
+        for index, level in enumerate(MICROARCH_LEVELS):
+            if f"target-{level}" in path.parts:
+                return 0 if index == 0 else index + 1
+        return 1
+
+    paths = _candidate_binary_paths(MICROARCH_AUTO, auto_levels=MICROARCH_LEVELS)
+    return [path for path in sorted(paths, key=rank) if path.is_file()]
+
+
+def levels_up_to(host_level: str) -> list[str]:
+    """The microarch levels a host at `host_level` runs, lowest first."""
+    return list(MICROARCH_LEVELS[: MICROARCH_LEVELS.index(host_level) + 1])
+
+
+def _candidate_binary_paths(
+    level: str = MICROARCH_AUTO, auto_levels: Optional[Sequence[str]] = None
+) -> list[Path]:
     binary = _binary_name()
     repo_root = _repo_root()
     candidates: list[Path] = []
@@ -288,7 +341,12 @@ def _candidate_binary_paths(level: str = MICROARCH_AUTO) -> list[Path]:
                 repo_root / f"target-{level}" / triple / "release" / binary
             )
         else:
-            for auto_level in reversed(MICROARCH_LEVELS):
+            # Auto: only levels this CPU runs, highest first; every level when
+            # the CPU's level is unknown (the run probe then guards).
+            if auto_levels is None:
+                host = host_microarch_level()
+                auto_levels = levels_up_to(host) if host else MICROARCH_LEVELS
+            for auto_level in reversed(auto_levels):
                 if meipass_path:
                     candidates.append(
                         meipass_path / f"target-{auto_level}" / triple / "release" / binary

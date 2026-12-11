@@ -32,6 +32,7 @@ from decode_runtime import (
     load_profiles,
     microarch_target_cpu,
     microarch_target_dir,
+    host_microarch_level,
     native_host_arch,
     normalize_microarch_level,
     profile_is_composite,
@@ -659,6 +660,14 @@ class DecodeLauncherWindow(QWidget):
             "for the selected x86-64 microarchitecture level."
         )
         non_x86 = native_host_arch() != "x86_64"
+        host_level = None if non_x86 else host_microarch_level()
+        if host_level:
+            self._apply_host_level(host_level)
+        elif not non_x86:
+            self.microarch_combo.setToolTip(
+                "This CPU's x86-64 level could not be read (no tape-decode build\n"
+                "answers cpu-level): Auto uses the highest build that starts."
+            )
         if non_x86:
             self.microarch_combo.setEnabled(False)
             self.microarch_locate_button.setEnabled(False)
@@ -1292,6 +1301,21 @@ class DecodeLauncherWindow(QWidget):
         extra_args = _split_user_args(extra, strict=strict) if extra else []
         return build_tape_decode_command(
             [tool.subcommand] + extra_args, level=level
+        )
+
+    def _apply_host_level(self, host_level: str) -> None:
+        """Name the CPU's level in the Auto entry and grey out the levels above
+        it: a build past the CPU's level faults with an illegal instruction."""
+        self.microarch_combo.setItemText(0, f"Auto ({host_level} on this CPU)")
+        model = self.microarch_combo.model()
+        for index, (_label, value) in enumerate(MICROARCH_UI_OPTIONS):
+            if value and MICROARCH_LEVELS.index(value) > MICROARCH_LEVELS.index(host_level):
+                item = model.item(index)
+                item.setEnabled(False)
+                item.setToolTip(f"Needs a CPU at {value}; this one is {host_level}.")
+        self.microarch_combo.setToolTip(
+            f"This CPU and OS run up to {host_level} (from tape-decode cpu-level).\n"
+            "Auto uses the highest bundled build up to that level."
         )
 
     def _terminal_preview_command(self, tool: ToolSpec) -> str:

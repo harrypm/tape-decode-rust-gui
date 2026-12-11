@@ -20,6 +20,8 @@ passthrough). Proves the PyInstaller onefile bundle is self-contained:
    Quadruplex, and the direct-composite SECAM variants -- single combined
    .tbc output) read back as composite, and a colour-under profile (VHS)
    does not.
+5. On x86-64, `tape-decode cpu-level` reports the CPU's x86-64 level, which
+   the launcher's Auto build choice uses.
 
 Prints `SELFTEST OK` and exits 0 on success; exits non-zero with a clear
 message on failure. Designed to run headless in CI via QT_QPA_PLATFORM=offscreen.
@@ -157,6 +159,18 @@ def run_selftest() -> int:
                 failures.append("params file: rf_params override not applied by tape-decode")
     except Exception as exc:  # noqa: BLE001
         failures.append(f"params file: {exc}")
+
+    # 4c) On x86-64 the bundle's baseline build reports the CPU's level, which
+    # Auto's build choice rests on.
+    try:
+        from decode_runtime import MICROARCH_LEVELS, host_microarch_level, native_host_arch
+
+        if native_host_arch() == "x86_64":
+            level = host_microarch_level()
+            if level not in MICROARCH_LEVELS:
+                failures.append(f"tape-decode cpu-level gave no x86-64 level (got {level!r})")
+    except Exception as exc:  # noqa: BLE001
+        failures.append(f"CPU level detection: {exc}")
 
     # 5) File-name detection against the bundled profiles, and the update module.
     try:
