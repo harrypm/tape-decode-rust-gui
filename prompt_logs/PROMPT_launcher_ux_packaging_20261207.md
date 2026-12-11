@@ -116,3 +116,31 @@ Verification: CLI tests 11 passed; vhs-decode's full PAL VHS dump applied to
 PAL_VHS gives an identical profile; SELFTEST OK; layout check nothing moved;
 launcher with an FPS 29.97 params file sets Auto MT to 59.94 fields/s.
 No release cut.
+
+## 2026-12-11: thread, IRE0 and FM notch defaults
+Requests: "some users are reporting slower overall performance, is the auto
+selection should use logical CPUs not HT-threads to set auto also make
+ire0-adjust to backportch + h-sync stock"; "also update fm audio notch to
+profile default (on for 8mm / ntsc betamax hifi)".
+
+Benchmark (i9-7980XE 18C/36T, PAL_HI8 40 MHz FLAC, offset 30 s, distance 40,
+75 s): 18 threads 1080 MB luma (1000 fields at 44.3 s); 29 (old default,
+80 % of logical) 1022 MB (45.1 s); 36: 1025 MB (46.7 s).
+
+Done (fork/master):
+- 5fada22 fm_audio_channels gains optional channel_2/3_freq; the notch is
+  applied at every carrier; params names fm_audio_channel_2/3_freq.
+- b30aa12 notch Q 1 moved HI8 -> VIDEO8 (Hi8 inherits); BETAMAX_HIFI gets
+  carriers 1.38/1.68 and 1.53/1.83 MHz and notch Q 1. Carrier source: a
+  Pioneer service manual table (L 1.38/1.53, R 1.68/1.83); not tested on a
+  real NTSC Beta Hi-Fi capture (none available locally).
+- df45bb3 Threads default = physical cores (decode_runtime.physical_core_count:
+  /sys topology within affinity, GetLogicalProcessorInformationEx, hw.physicalcpu).
+  Windows/macOS paths not run here.
+- c071251 IRE0 adjust stock Back porch + H-sync; FM notch stock Profile default.
+- bd6fbd9 README, dev note, screenshots.
+
+Verification: cargo test tape-decode + tape-decode-cli pass (11); SELFTEST OK;
+layout check nothing moved; launcher preview shows --mt-threads 18
+--ire0-adjust backporch,hsync and no --fm-audio-notch; NTSC_BETAMAX_HIFI
+decode builds the 4-carrier notch. No release cut.
