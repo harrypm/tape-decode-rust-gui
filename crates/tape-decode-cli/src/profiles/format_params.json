@@ -43,6 +43,9 @@
   },
   "BETAMAX_HIFI": {
     "base": "BETAMAX",
+    "decode_options": {
+      "fm_audio_notch": 1.0
+    },
     "decoder_params": {
       "boost_bpf": {
         "high": 5600000.0,
@@ -58,6 +61,12 @@
       "deemph": {
         "gain": 8.0,
         "mid": 100000.0
+      },
+      "fm_audio_channels": {
+        "channel_0_freq": 1380000.0,
+        "channel_1_freq": 1680000.0,
+        "channel_2_freq": 1530000.0,
+        "channel_3_freq": 1830000.0
       },
       "nonlinear": {
         "exp_scaling": 0.37,
@@ -138,9 +147,6 @@
   },
   "HI8": {
     "base": "VIDEO8",
-    "decode_options": {
-      "fm_audio_notch": 1.0
-    },
     "decoder_params": {
       "boost_bpf": {
         "high": 7800000.0,
@@ -902,6 +908,9 @@
     }
   },
   "VIDEO8": {
+    "decode_options": {
+      "fm_audio_notch": 1.0
+    },
     "decoder_params": {
       "boost_bpf": null,
       "boost_ramp": {
