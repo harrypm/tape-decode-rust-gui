@@ -175,3 +175,26 @@ Done (fork/master 163b50c):
 Verification: cargo test pass; SELFTEST OK (and fails when no build answers
 cpu-level); layout OK; simulated v3 host with stand-in builds: v4 never run.
 CI dispatch (no release) run 48711639661 started to check nightly builds.
+
+## 2026-12-11: v4.4.0 cut; packaging bug found
+Request: "New cut". Screenshots rendered as 4.4.0 (6f863b8), tag v4.4.0 pushed,
+CI run 48715421516 created "Tape Decode v4.4.0" (Latest); Highlights added and
+decode-rust-gui_4.4.0_*-dark.png attached (20 assets).
+
+Check of the released Linux x86_64 AppImage: the level builds are correct
+(v3 3946 vfmadd, v4 3860, v1 1613), but PyInstaller placed them at
+target-x86-64-vN/<triple>/release/tape-decode/tape-decode (--add-binary DEST
+is a directory; the scripts passed the file path). The launcher looks for
+.../release/tape-decode, finds a directory, and falls back to the bare v1
+build, so every packaged decode ran v1 (2.31 MB/s single-thread here vs 7.0
+for v3). Pre-existing: 4.3.0 and earlier are affected the same way.
+
+Fix: f29050d^ scripts/ci/build-{linux,windows,macos}-decode-bin.py dest =
+target-x86-64-vN/<triple>/release; self-test 4d fails when bundled level
+builds exist but the resolver picks the bare build (checked with stand-in
+bundles: broken layout -> bare, fixed -> v4). Test CI run 48719200016.
+v4.4.0 as published still has the packaging bug; re-cut pending the user.
+Test CI 48719200016: all six jobs passed (x86-64 self-tests include 4d). Its
+Linux x86_64 AppImage bundles target-x86-64-vN/<triple>/release/tape-decode;
+a decode under Auto ran the v4 build at 7.28 MB/s single-thread (published
+v4.4.0: 2.31 MB/s, bare v1 build).
