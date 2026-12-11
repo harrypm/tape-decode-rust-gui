@@ -136,6 +136,9 @@ const RF_GROUPS: &[OptionalGroup] = &[
         fields: &[
             ("fm_audio_channel_0_freq", "channel_0_freq"),
             ("fm_audio_channel_1_freq", "channel_1_freq"),
+            // tape-decode's own: the second head's carriers (Beta Hi-Fi).
+            ("fm_audio_channel_2_freq", "channel_2_freq"),
+            ("fm_audio_channel_3_freq", "channel_3_freq"),
         ],
         enabled_by: &["fm_audio_channel_0_freq", "fm_audio_channel_1_freq"],
     },
@@ -331,9 +334,11 @@ fn write_rf(decoder: &mut Value, view: &Map<String, Value>, given: &[String]) ->
         }
         let enabled = group.enabled_by.iter().all(|name| !view[*name].is_null());
         let value = if enabled {
+            // Members outside `enabled_by` are optional: unset ones are left out.
             let object: Map<String, Value> = group
                 .fields
                 .iter()
+                .filter(|(name, _)| !view[*name].is_null())
                 .map(|(name, field)| (field.to_string(), view[*name].clone()))
                 .collect();
             Value::Object(object)

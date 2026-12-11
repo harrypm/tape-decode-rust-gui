@@ -507,23 +507,10 @@ impl DecoderSpec {
 
         if fm_audio_notch > f64::EPSILON {
             if let Some(fm_audio_channels) = &decoder_params.fm_audio_channels {
-                let notch0 = gen_fft_notch(
-                    "fm_audio_channels.channel_0_freq",
-                    fm_audio_channels.channel_0_freq,
-                    fm_audio_notch,
-                    freq_hz,
-                    blocklen,
-                )?;
-                let notch1 = gen_fft_notch(
-                    "fm_audio_channels.channel_1_freq",
-                    fm_audio_channels.channel_1_freq,
-                    fm_audio_notch,
-                    freq_hz,
-                    blocklen,
-                )?;
-                let audio_fm_notch_filter = multiply(&notch0, &notch1);
-                video_rf_filter =
-                    multiply(&video_rf_filter, &abs_complex(audio_fm_notch_filter));
+                for (name, freq) in fm_audio_channels.carriers() {
+                    let notch = gen_fft_notch(name, freq, fm_audio_notch, freq_hz, blocklen)?;
+                    video_rf_filter = multiply(&video_rf_filter, &abs_complex(notch));
+                }
             } else {
                 tracing::warn!("FM audio notch skipped: the format has no FM audio channels");
             }

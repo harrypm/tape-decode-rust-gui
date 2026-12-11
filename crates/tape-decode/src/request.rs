@@ -241,6 +241,26 @@ pub struct VideoEqParams {
 pub struct FmAudioChannels {
     pub channel_0_freq: f64,
     pub channel_1_freq: f64,
+    /// Carriers of the second head, for formats that record each channel on
+    /// a different carrier per head (Beta Hi-Fi).
+    #[serde(default)]
+    pub channel_2_freq: Option<f64>,
+    #[serde(default)]
+    pub channel_3_freq: Option<f64>,
+}
+
+impl FmAudioChannels {
+    /// Every carrier with the parameter name it came from.
+    pub fn carriers(&self) -> impl Iterator<Item = (&'static str, f64)> {
+        [
+            ("fm_audio_channels.channel_0_freq", Some(self.channel_0_freq)),
+            ("fm_audio_channels.channel_1_freq", Some(self.channel_1_freq)),
+            ("fm_audio_channels.channel_2_freq", self.channel_2_freq),
+            ("fm_audio_channels.channel_3_freq", self.channel_3_freq),
+        ]
+        .into_iter()
+        .filter_map(|(name, freq)| freq.map(|freq| (name, freq)))
+    }
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
