@@ -379,7 +379,8 @@ The launcher defaults to guided `tape-decode decode` command creation and can al
 - **Detect profile/format from file name** (on by default): choosing an input such as `VHS_NTSC_LP_Tape_02.flac`, `NTSC_βmax_HiFi.flac` or `PAL U-Matic SP 28.6msps.u8` sets the profile, the input format (from the extension) and the sample rate (from an `NNmsps` / `NNMHz` token). Parts the name leaves out are kept from the current selection, and a frequency you typed is never replaced.
 - **Frequency** left blank uses the rate in a FLAC capture's header (FLAC stores 40 MHz as 40000 Hz), else 40 MHz. The rate is written to the `.tbc.json` as `videoParameters.rfSourceSampleRate` in Hz, which tbc-tools' audio alignment reads.
 - **MT distance size → Auto** (on by default) sizes `--mt-distance-size` from available memory, the thread count, the sample rate, the system's field rate and the input length; hover it to see the working and the estimated peak memory. Untick Auto to set it by hand.
-- Stock decode options: **IRE0 adjust** = Back porch (`--ire0-adjust backporch`), **FM audio notch Q** = 1 (`--fm-audio-notch 1`; formats without FM audio carriers skip it), **Detect chroma track phase** on, **sub-deemphasis** on.
+- **Threads** defaults to the number of physical CPU cores, counting each hyper-threaded core once: on an 18-core / 36-thread i9-7980XE decoding PAL Hi8 for 75 s, 18 threads wrote about 5 % more output than 29 or 36 threads did.
+- Stock decode options: **IRE0 adjust** = Back porch + H-sync (`--ire0-adjust backporch,hsync`), **FM audio notch Q** = Profile default (no flag: Q 1 for Video8, Hi8 and NTSC Betamax Hi-Fi, off for the rest), **Detect chroma track phase** on, **sub-deemphasis** on.
 - **File** menu: open input, choose output, open params JSON, launch tbc-analyse, quit. **Update** menu: version, check for updates, check at startup, open the releases page.
 
 ### Run from source
