@@ -44,7 +44,7 @@ jobs:
           architecture: ${{ matrix.python_arch }}
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@nightly
         with:
           targets: ${{ matrix.target }}
 
@@ -75,16 +75,19 @@ jobs:
           set -euo pipefail
           build_level() {
             local level="$1"
-            local rustflags=""
+            # -C target-cpu enables the whole psABI level (FMA, BMI, ...), not just
+            # the headline vector extension.
+            local cpu=""
             case "$level" in
-              v1) rustflags="-C target-feature=+sse2" ;;
-              v2) rustflags="-C target-feature=+sse3,+ssse3,+sse4.1,+sse4.2" ;;
-              v3) rustflags="-C target-feature=+avx,+avx2" ;;
-              v4) rustflags="-C target-feature=+avx512f,+avx512bw,+avx512cd,+avx512dq,+avx512vl" ;;
+              v1) cpu="x86-64" ;;
+              v2) cpu="x86-64-v2" ;;
+              v3) cpu="x86-64-v3" ;;
+              v4) cpu="x86-64-v4" ;;
             esac
             echo "::group::Build ${level}"
-            CARGO_TARGET_DIR="target-x86-64-${level}" RUSTFLAGS="$rustflags" \
-              cargo build --release --target "${{ matrix.target }}" --bin tape-decode
+            CARGO_TARGET_DIR="target-x86-64-${level}" \
+              cargo build --release --target "${{ matrix.target }}" --bin tape-decode \
+              --config "target.${{ matrix.target }}.rustflags=[\"-C\", \"target-cpu=${cpu}\"]"
             echo "::endgroup::"
           }
           for level in v1 v2 v3 v4; do
