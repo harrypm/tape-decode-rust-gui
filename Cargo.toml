@@ -8,5 +8,8 @@ resolver = "2"
 [profile.release]
 opt-level = 3
 lto = "fat"
+# One unit: the hot kernels' code generation (inlining across them) then no
+# longer shifts with unrelated edits, which measured up to 10 % either way.
+codegen-units = 1
 debug = 2
 strip = "none"
