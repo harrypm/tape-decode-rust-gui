@@ -90,3 +90,29 @@ segments per thread; floor 10.
 - Untracked files left at the repository root (not in git): two 150 MB
   `decode-rust-gui-linux_*` test zips, `RESTOREPOINT_*_20260704/20261009/
   20260711` zips and notes, `RELEASE_REBUILD_V2.0.0_20260711.md`.
+
+## 2026-12-11: params JSON input mode
+Request: "Fix JSON filter prarams input mode"; then "1 & 2 schema should
+follow vhs-decode python and should have a notes tab in the readme".
+
+Faults found in the old "Use profile JSON file" mode: Auto MT assumed 50
+fields/s for any JSON; the sidecar recorded System UNKNOWN for
+`--profile-file`.
+
+Done (fork/master 225b5b5):
+- d0e680a sidecar System from the profile's line standard / colour system
+  when there is no profile name (PAL, NTSC, MPAL, SECAM, 405, 819).
+- 78c8c6f `--params-file` / `--params_file`: vhs-decode `--params_file` schema
+  (`sys_params`, `rf_params`, vhs-decode names) applied over the profile;
+  mapping in `crates/tape-decode-cli/src/profiles/params.rs`; unknown and
+  unsupported keys reported and unchanged; write-profile validates and logs.
+- 5661994 launcher "Use params JSON file" (profile stays selected); Auto MT
+  field rate = 2 x the file's FPS when set; Open params JSON in File menu.
+- d4856c3 self-test: composite probe with a params file.
+- 225b5b5 README Notes section (schema, mapping table, unsupported keys,
+  sidecar System), dev note, dark screenshots re-rendered as 4.3.0.
+
+Verification: CLI tests 11 passed; vhs-decode's full PAL VHS dump applied to
+PAL_VHS gives an identical profile; SELFTEST OK; layout check nothing moved;
+launcher with an FPS 29.97 params file sets Auto MT to 59.94 fields/s.
+No release cut.
