@@ -15,12 +15,12 @@ use crate::metadata::{
     system_name, MetadataContext, PcmAudioParameters, TbcMetadataFull, VideoParameters,
 };
 use crate::os;
-use crate::profiles::{flatten_profile, load_profile, load_profile_file, profile_names};
+use crate::profiles::{apply_params_file, deserialize_profile, flatten_profile, profile_names};
 use crate::reader::{open_source, DecodeReader, SampleFormat};
 use crate::writer::DecodeWriter;
 use tape_decode::{
-    DecodeRequest, DecoderSpec, DropOuts, FieldInfoEntry, FieldOrderAction, Ire0Adjust,
-    NotchFilter, WowInterpolation,
+    DecodeProfile, DecodeRequest, DecoderSpec, DropOuts, FieldInfoEntry, FieldOrderAction,
+    Ire0Adjust, NotchFilter, WowInterpolation,
 };
 
 const DEFAULT_THRESHOLD_P_DDD: f32 = 0.18;
@@ -141,6 +141,9 @@ struct DecodeArgs {
     /// Path to a profile to load instead of an embedded profile.
     #[arg(long, alias = "profile_file")]
     profile_file: Option<PathBuf>,
+    /// vhs-decode params JSON overriding the profile: `sys_params` and `rf_params` objects keyed by vhs-decode parameter names.
+    #[arg(long, alias = "params_file", value_name = "JSON")]
+    params_file: Option<PathBuf>,
     /// Input RF sample rate in MHz; Hz, kHz, MHz, M, and k suffixes are accepted. Defaults to the rate in a FLAC input's header, else 40 MHz.
     #[arg(long, value_parser = parse_frequency)]
     frequency: Option<f64>,
@@ -322,6 +325,9 @@ struct WriteProfileArgs {
     /// Path to a JSON profile object to load instead of an embedded profile key.
     #[arg(long, alias = "profile_file")]
     profile_file: Option<PathBuf>,
+    /// vhs-decode params JSON overriding the profile: `sys_params` and `rf_params` objects keyed by vhs-decode parameter names.
+    #[arg(long, alias = "params_file", value_name = "JSON")]
+    params_file: Option<PathBuf>,
     /// Allow replacing an existing output file.
     #[arg(long)]
     overwrite: bool,
@@ -383,14 +389,39 @@ pub fn run_cli() -> Result<()> {
     }
 }
 
-fn run_decode(mut cli: DecodeArgs) -> Result<()> {
-    let filter = if cli.debug { "debug" } else { "info" };
+/// The decode profile: an embedded profile or a profile file, with a vhs-decode
+/// params file's overrides applied.
+fn resolve_profile(
+    profile: Option<&str>,
+    profile_file: Option<&Path>,
+    params_file: Option<&Path>,
+) -> Result<DecodeProfile> {
+    let mut value = flatten_profile(profile, profile_file)?;
+    let mut source = match (profile, profile_file) {
+        (Some(name), _) => name.to_string(),
+        (_, Some(path)) => format!("file {}", path.display()),
+        _ => unreachable!("clap requires --profile or --profile-file"),
+    };
+    if let Some(params) = params_file {
+        apply_params_file(&mut value, params)?;
+        source = format!("{source} with params file {}", params.display());
+    }
+    deserialize_profile(value, &source)
+}
+
+/// Log to standard error at info level (debug with `debug`), or as RUST_LOG says.
+fn init_logging(debug: bool) {
+    let filter = if debug { "debug" } else { "info" };
     let _ = tracing_subscriber::fmt()
         .with_writer(io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| filter.into()),
         )
         .try_init();
+}
+
+fn run_decode(mut cli: DecodeArgs) -> Result<()> {
+    init_logging(cli.debug);
 
     // A FLAC capture states its RF rate (in kHz-as-Hz) in its header: use it
     // when --frequency is absent, and say so when the two disagree.
@@ -409,11 +440,11 @@ fn run_decode(mut cli: DecodeArgs) -> Result<()> {
         }
     }
 
-    let profile = match (cli.profile.as_deref(), cli.profile_file.as_deref()) {
-        (Some(name), None) => load_profile(name)?,
-        (None, Some(path)) => load_profile_file(path)?,
-        _ => bail!("exactly one of --profile or --profile-file is required"),
-    };
+    let profile = resolve_profile(
+        cli.profile.as_deref(),
+        cli.profile_file.as_deref(),
+        cli.params_file.as_deref(),
+    )?;
     let profile_system = system_name(&profile.sys_params);
     // CVBS single-output formats: composite-colour formats (e.g. SMPTE Type C,
     // Quadruplex), and direct-composite SECAM (Type C / Quadruplex - the
@@ -646,7 +677,13 @@ fn run_decode(mut cli: DecodeArgs) -> Result<()> {
 }
 
 fn run_write_profile(args: WriteProfileArgs) -> Result<()> {
-    let profile = flatten_profile(args.profile.as_deref(), args.profile_file.as_deref())?;
+    init_logging(false);
+    let mut profile = flatten_profile(args.profile.as_deref(), args.profile_file.as_deref())?;
+    if let Some(params) = args.params_file.as_deref() {
+        apply_params_file(&mut profile, params)?;
+        // Fail here, not at the decode, on a params file that breaks the profile.
+        deserialize_profile(profile.clone(), &format!("with params file {}", params.display()))?;
+    }
     if args.out.as_os_str() == "-" {
         // `-` writes the flattened profile JSON to standard output.
         let stdout = io::stdout();

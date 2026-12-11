@@ -10,6 +10,9 @@ use serde_json::{Map, Value};
 
 use tape_decode::DecodeProfile;
 
+mod params;
+pub use params::apply_params_file;
+
 const SYS_PARAMS: &str = include_str!("sys_params.json");
 const FORMAT_PARAMS: &str = include_str!("format_params.json");
 const PROFILES: &str = include_str!("profiles.json");
@@ -203,7 +206,7 @@ fn load_profiles() -> Result<Map<String, Value>> {
     Ok(profiles)
 }
 
-fn deserialize_profile(profile: Value, source: &str) -> Result<DecodeProfile> {
+pub fn deserialize_profile(profile: Value, source: &str) -> Result<DecodeProfile> {
     serde_json::from_value(profile).with_context(|| format!("failed to load profile {source}"))
 }
 
@@ -213,17 +216,6 @@ pub fn profile_names() -> Result<Vec<String>> {
     let mut names: Vec<String> = profiles.into_iter().map(|(name, _)| name).collect();
     names.sort();
     Ok(names)
-}
-
-/// Look up a profile by name and deserialize it into a [`DecodeProfile`].
-pub fn load_profile(name: &str) -> Result<DecodeProfile> {
-    deserialize_profile(flatten_profile(Some(name), None)?, name)
-}
-
-/// Load one profile directly from a JSON file.
-pub fn load_profile_file(path: &Path) -> Result<DecodeProfile> {
-    let source = format!("file {}", path.display());
-    deserialize_profile(flatten_profile(None, Some(path))?, &source)
 }
 
 /// Resolve a profile to its flattened JSON object: the `format` and the
