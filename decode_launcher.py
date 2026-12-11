@@ -445,16 +445,16 @@ class FileDropLineEdit(QLineEdit):
         super().dropEvent(event)
 
 
-# (label, --ire0-adjust value or "" for off). Stock: back porch.
+# (label, --ire0-adjust value or "" for off). Stock: back porch + H-sync.
 IRE0_ADJUST_OPTIONS = [
     ("Off", ""),
     ("Back porch", "backporch"),
     ("H-sync", "hsync"),
     ("Back porch + H-sync", "backporch,hsync"),
 ]
-IRE0_ADJUST_DEFAULT_INDEX = 1
+IRE0_ADJUST_DEFAULT_INDEX = 3
 
-# (label, --fm-audio-notch Q or None to leave to the profile). Stock: Q 1.
+# (label, --fm-audio-notch Q or None to leave to the profile). Stock: the profile's.
 FM_AUDIO_NOTCH_OPTIONS = [
     ("Profile default", None),
     ("Off (0)", "0"),
@@ -463,7 +463,7 @@ FM_AUDIO_NOTCH_OPTIONS = [
     ("4", "4"),
     ("8 (narrow)", "8"),
 ]
-FM_AUDIO_NOTCH_DEFAULT_INDEX = 2
+FM_AUDIO_NOTCH_DEFAULT_INDEX = 0
 
 
 PARAMS_FILE_TIP = (
@@ -695,7 +695,8 @@ class DecodeLauncherWindow(QWidget):
         self.fm_notch_combo.setCurrentIndex(FM_AUDIO_NOTCH_DEFAULT_INDEX)
         self.fm_notch_combo.setToolTip(
             "Notch the FM audio carriers out of the video RF (--fm-audio-notch Q).\n"
-            "Higher Q = narrower notch. Needs a profile with FM audio channels."
+            "Higher Q = narrower notch. Needs a profile with FM audio channels.\n"
+            "Profile default: Q 1 for Video8, Hi8 and NTSC Betamax Hi-Fi, off for the rest."
         )
         self.chroma_track_phase_check = QCheckBox("Detect chroma track phase (--detect-chroma-track-phase)")
         self.chroma_track_phase_check.setChecked(True)
