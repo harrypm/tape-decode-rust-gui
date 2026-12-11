@@ -11,7 +11,9 @@ use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 
 use crate::decode::{calibrate_secam_lo_trim, decode_all, decode_all_mt, MtParams};
 use crate::fields_match::{f32_msre, wrapped_u16_msre};
-use crate::metadata::{MetadataContext, PcmAudioParameters, TbcMetadataFull, VideoParameters};
+use crate::metadata::{
+    system_name, MetadataContext, PcmAudioParameters, TbcMetadataFull, VideoParameters,
+};
 use crate::os;
 use crate::profiles::{flatten_profile, load_profile, load_profile_file, profile_names};
 use crate::reader::{open_source, DecodeReader, SampleFormat};
@@ -412,6 +414,7 @@ fn run_decode(mut cli: DecodeArgs) -> Result<()> {
         (None, Some(path)) => load_profile_file(path)?,
         _ => bail!("exactly one of --profile or --profile-file is required"),
     };
+    let profile_system = system_name(&profile.sys_params);
     // CVBS single-output formats: composite-colour formats (e.g. SMPTE Type C,
     // Quadruplex), and direct-composite SECAM (Type C / Quadruplex - the
     // demodulated composite carries the chroma block at the studio rest
@@ -589,8 +592,11 @@ fn run_decode(mut cli: DecodeArgs) -> Result<()> {
     // Record the RF source sample rate (input --frequency, MHz) into the JSON
     // sidecar as videoParameters.rfSourceSampleRate (Hz) for post audio alignment.
     let rf_source_sample_rate_hz = cli.frequency.unwrap_or(40.0) * 1_000_000.0;
-    let metadata_context =
-        MetadataContext::from_profile_name(cli.profile.as_deref(), rf_source_sample_rate_hz);
+    let metadata_context = MetadataContext::new(
+        cli.profile.as_deref(),
+        profile_system,
+        rf_source_sample_rate_hz,
+    );
     let mut writer = DecodeWriter::new(luma_out, chroma_out, metadata_out, metadata_context)?;
 
     if calibrate_secam {
