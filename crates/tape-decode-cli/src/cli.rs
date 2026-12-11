@@ -121,6 +121,10 @@ enum Command {
     ListProfiles(ListProfilesArgs),
     /// Compare two decode outputs.
     Compare(CompareArgs),
+    /// Print the highest x86-64 level this CPU and OS support.
+    ///
+    /// Prints x86-64-v1 to x86-64-v4, or `none` on other architectures. Run it from an x86-64-v1 build: a higher build can fault before printing on a CPU below its level.
+    CpuLevel,
 }
 
 #[derive(Args, Debug)]
@@ -386,6 +390,10 @@ pub fn run_cli() -> Result<()> {
         Command::WriteProfile(args) => run_write_profile(args),
         Command::ListProfiles(args) => run_list_profiles(args),
         Command::Compare(args) => run_compare(args),
+        Command::CpuLevel => {
+            println!("{}", crate::cpu_level::host_level());
+            Ok(())
+        }
     }
 }
 

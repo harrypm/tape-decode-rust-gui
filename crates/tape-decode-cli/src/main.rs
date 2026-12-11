@@ -1,4 +1,5 @@
 mod cli;
+mod cpu_level;
 mod decode;
 mod fields_match;
 mod flac;
