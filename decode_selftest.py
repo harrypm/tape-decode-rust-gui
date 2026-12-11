@@ -172,6 +172,19 @@ def run_selftest() -> int:
     except Exception as exc:  # noqa: BLE001
         failures.append(f"CPU level detection: {exc}")
 
+    # 4d) Level builds sit where the resolver looks: when the bundle carries any,
+    # the build it picks is one of them, not the bare baseline beside them.
+    try:
+        from decode_runtime import resolve_tape_decode_prefix
+
+        root = bundle_dir()
+        if root is not None and any(root.glob("target-x86-64-v*")):
+            chosen = Path(resolve_tape_decode_prefix()[0])
+            if not any(part.startswith("target-x86-64-v") for part in chosen.parts):
+                failures.append(f"bundled level builds not found; resolved {chosen}")
+    except Exception as exc:  # noqa: BLE001
+        failures.append(f"level build resolution: {exc}")
+
     # 5) File-name detection against the bundled profiles, and the update module.
     try:
         import decode_update  # noqa: F401
