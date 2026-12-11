@@ -143,6 +143,21 @@ def run_selftest() -> int:
     except Exception as exc:  # noqa: BLE001
         failures.append(f"CVBS profile detection: {exc}")
 
+    # 4b) A vhs-decode params file reaches the bundled binary: turning on
+    # is_composite_color through rf_params makes a VHS profile composite.
+    try:
+        import tempfile
+
+        from decode_runtime import profile_is_composite
+
+        with tempfile.TemporaryDirectory() as tmp:
+            params = Path(tmp) / "params.json"
+            params.write_text('{"rf_params": {"is_composite_color": true}}', encoding="utf-8")
+            if profile_is_composite("PAL_VHS", params_file=str(params), timeout_seconds=30) is not True:
+                failures.append("params file: rf_params override not applied by tape-decode")
+    except Exception as exc:  # noqa: BLE001
+        failures.append(f"params file: {exc}")
+
     # 5) File-name detection against the bundled profiles, and the update module.
     try:
         import decode_update  # noqa: F401
