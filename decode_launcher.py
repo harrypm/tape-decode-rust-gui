@@ -22,6 +22,7 @@ from decode_runtime import (
     available_memory_bytes,
     flac_streaminfo,
     input_sample_count,
+    params_field_rate_hz,
     mt_peak_bytes,
     build_tape_decode_command,
     child_environment,
@@ -471,6 +472,12 @@ FM_AUDIO_NOTCH_OPTIONS = [
 FM_AUDIO_NOTCH_DEFAULT_INDEX = 2
 
 
+PARAMS_FILE_TIP = (
+    "Override the selected profile's parameters with a vhs-decode params JSON\n"
+    "(--params-file): {\"sys_params\": {...}, \"rf_params\": {...}} keyed by\n"
+    "vhs-decode parameter names, e.g. {\"rf_params\": {\"deemph_gain\": 12.0}}."
+)
+
 DETECT_FROM_NAME_TIP = (
     "Pick the profile (system, format, speed), input format and sample rate\n"
     "from the input file name, e.g. VHS_NTSC_LP_Tape_02.flac -> NTSC_VHS_LP."
@@ -632,13 +639,15 @@ class DecodeLauncherWindow(QWidget):
         self.profile_selector.set_profiles([DEFAULT_PROFILE], DEFAULT_PROFILE)
         self.refresh_profiles_button = QPushButton("Refresh profiles")
 
-        self.use_profile_file_check = QCheckBox("Use profile JSON file")
+        self.use_params_file_check = QCheckBox("Use params JSON file")
+        self.use_params_file_check.setToolTip(PARAMS_FILE_TIP)
         self.detect_from_name_check = QCheckBox("Detect profile/format from file name")
         self.detect_from_name_check.setChecked(True)
         self.detect_from_name_check.setToolTip(DETECT_FROM_NAME_TIP)
-        self.profile_file_edit = FileDropLineEdit(suffix_filter={".json"})
-        self.profile_file_edit.setPlaceholderText("Drop profile JSON file here")
-        self.profile_file_browse_button = QPushButton("Profile JSON…")
+        self.params_file_edit = FileDropLineEdit(suffix_filter={".json"})
+        self.params_file_edit.setPlaceholderText("Drop params .json file here")
+        self.params_file_edit.setToolTip(PARAMS_FILE_TIP)
+        self.params_file_browse_button = QPushButton("Params JSON…")
 
         self.frequency_edit = QLineEdit("")
         self.frequency_edit.setPlaceholderText("auto: FLAC header, else 40 (MHz)")
@@ -714,8 +723,8 @@ class DecodeLauncherWindow(QWidget):
         # Frequency text last filled in from a file name, so a later input can
         # replace it without overwriting a value the user typed.
         self._auto_frequency = ""
-        # What the last file-name detection set: the profile (shown only
-        # while the selector is in use) and the other fields it filled in.
+        # What the last file-name detection set: the profile and the other
+        # fields it filled in.
         self._detected_profile = ""
         self._detected_fields: list[str] = []
 
@@ -758,23 +767,23 @@ class DecodeLauncherWindow(QWidget):
         launch_layout.addWidget(self.output_edit, 2, 1, 1, 2)
         launch_layout.addWidget(self.output_browse_button, 2, 3)
 
-        # The profile slot shows either the System / Format / Speed selector
-        # or, with "Use profile JSON file" ticked, the JSON path: one row,
-        # same size either way, so nothing below moves.
-        self.profile_stack = QStackedWidget()
-        self.profile_stack.addWidget(self.profile_selector)
-        self.profile_stack.addWidget(self.profile_file_edit)
-        self.profile_button_stack = QStackedWidget()
-        self.profile_button_stack.addWidget(self.refresh_profiles_button)
-        self.profile_button_stack.addWidget(self.profile_file_browse_button)
-        for stack in (self.profile_stack, self.profile_button_stack):
-            stack.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         launch_layout.addWidget(QLabel("Profile"), 3, 0)
-        launch_layout.addWidget(self.profile_stack, 3, 1, 1, 2)
-        launch_layout.addWidget(self.profile_button_stack, 3, 3)
+        launch_layout.addWidget(self.profile_selector, 3, 1, 1, 2)
+        launch_layout.addWidget(self.refresh_profiles_button, 3, 3)
 
-        launch_layout.addWidget(self.use_profile_file_check, 4, 0, 1, 2)
-        launch_layout.addWidget(self.detect_from_name_check, 4, 2, 1, 2)
+        # The params path shows beside its checkbox only while it is ticked;
+        # an empty page holds its place otherwise, so nothing moves.
+        self.params_stack = QStackedWidget()
+        self.params_stack.addWidget(QWidget())
+        self.params_stack.addWidget(self.params_file_edit)
+        self.params_button_stack = QStackedWidget()
+        self.params_button_stack.addWidget(QWidget())
+        self.params_button_stack.addWidget(self.params_file_browse_button)
+        for stack in (self.params_stack, self.params_button_stack):
+            stack.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        launch_layout.addWidget(self.use_params_file_check, 4, 0)
+        launch_layout.addWidget(self.params_stack, 4, 1, 1, 2)
+        launch_layout.addWidget(self.params_button_stack, 4, 3)
 
         launch_layout.addWidget(QLabel("Frequency (MHz)"), 5, 0)
         launch_layout.addWidget(self.frequency_edit, 5, 1)
@@ -810,12 +819,13 @@ class DecodeLauncherWindow(QWidget):
         notch_row.addWidget(QLabel("FM audio notch Q"))
         notch_row.addWidget(self.fm_notch_combo, 1)
         launch_layout.addLayout(notch_row, 11, 2, 1, 2)
+        launch_layout.addWidget(self.detect_from_name_check, 12, 0, 1, 2)
 
-        launch_layout.addWidget(QLabel("Extra arguments"), 12, 0)
-        launch_layout.addWidget(self.extra_args_edit, 12, 1, 1, 3)
+        launch_layout.addWidget(QLabel("Extra arguments"), 13, 0)
+        launch_layout.addWidget(self.extra_args_edit, 13, 1, 1, 3)
 
-        launch_layout.addWidget(QLabel("Terminal preview"), 13, 0)
-        launch_layout.addWidget(self.command_preview, 13, 1, 1, 3)
+        launch_layout.addWidget(QLabel("Terminal preview"), 14, 0)
+        launch_layout.addWidget(self.command_preview, 14, 1, 1, 3)
 
         action_row = QHBoxLayout()
         action_row.addWidget(self.launch_button)
@@ -838,9 +848,9 @@ class DecodeLauncherWindow(QWidget):
         choose_output = QAction("Choose output…", self)
         choose_output.triggered.connect(self._browse_output_path)
         file_menu.addAction(choose_output)
-        open_profile = QAction("Open profile JSON…", self)
-        open_profile.triggered.connect(self._open_profile_json)
-        file_menu.addAction(open_profile)
+        open_params = QAction("Open params JSON…", self)
+        open_params.triggered.connect(self._open_params_json)
+        file_menu.addAction(open_params)
         file_menu.addSeparator()
         launch_analyse = QAction("Launch tbc-analyse", self)
         launch_analyse.triggered.connect(self._launch_tbc_tools)
@@ -873,9 +883,9 @@ class DecodeLauncherWindow(QWidget):
         update_menu.addAction(releases)
         return bar
 
-    def _open_profile_json(self) -> None:
-        self.use_profile_file_check.setChecked(True)
-        self._browse_profile_file()
+    def _open_params_json(self) -> None:
+        self.use_params_file_check.setChecked(True)
+        self._browse_params_file()
 
     def _wire_events(self) -> None:
         self.tool_combo.currentIndexChanged.connect(self._refresh_tool_state)
@@ -883,13 +893,13 @@ class DecodeLauncherWindow(QWidget):
         self.output_edit.textChanged.connect(self._refresh_tool_state)
         self.output_edit.textEdited.connect(self._on_output_edited)
         self.profile_selector.profileChanged.connect(self._refresh_tool_state)
-        self.use_profile_file_check.toggled.connect(self._refresh_tool_state)
-        self.profile_file_edit.textChanged.connect(self._refresh_tool_state)
+        self.use_params_file_check.toggled.connect(self._refresh_tool_state)
+        self.params_file_edit.textChanged.connect(self._refresh_tool_state)
         # Composite (CVBS) profile detection: re-check whenever the profile
         # selection or profile-file path may have changed (debounced).
         self.profile_selector.profileChanged.connect(self._schedule_composite_check)
-        self.use_profile_file_check.toggled.connect(self._schedule_composite_check)
-        self.profile_file_edit.textChanged.connect(self._schedule_composite_check)
+        self.use_params_file_check.toggled.connect(self._schedule_composite_check)
+        self.params_file_edit.textChanged.connect(self._schedule_composite_check)
         self.frequency_edit.textChanged.connect(self._refresh_tool_state)
         self.input_format_combo.currentIndexChanged.connect(self._refresh_tool_state)
         self.threads_spin.valueChanged.connect(self._refresh_tool_state)
@@ -911,7 +921,7 @@ class DecodeLauncherWindow(QWidget):
         self.refresh_profiles_button.clicked.connect(self._refresh_profiles)
         self.input_browse_button.clicked.connect(self._browse_input_file)
         self.output_browse_button.clicked.connect(self._browse_output_path)
-        self.profile_file_browse_button.clicked.connect(self._browse_profile_file)
+        self.params_file_browse_button.clicked.connect(self._browse_params_file)
         self.microarch_combo.currentIndexChanged.connect(self._refresh_tool_state)
         self.microarch_locate_button.clicked.connect(self._locate_level_binary)
         self.launch_button.clicked.connect(self._launch_selected_tool)
@@ -973,7 +983,7 @@ class DecodeLauncherWindow(QWidget):
     def _refresh_tool_state(self) -> None:
         tool = self._selected_tool()
         decode_selected = tool.subcommand == "decode"
-        profile_file_selected = decode_selected and self.use_profile_file_check.isChecked()
+        params_selected = decode_selected and self.use_params_file_check.isChecked()
         composite = decode_selected and self._profile_composite is True
 
         for widget in (
@@ -991,7 +1001,9 @@ class DecodeLauncherWindow(QWidget):
             self.overwrite_check,
             self.debug_check,
             self.subdeemp_check,
-            self.use_profile_file_check,
+            self.profile_selector,
+            self.refresh_profiles_button,
+            self.use_params_file_check,
             self.detect_from_name_check,
         ):
             widget.setEnabled(decode_selected)
@@ -1002,13 +1014,11 @@ class DecodeLauncherWindow(QWidget):
         # does not apply to them.
         self._apply_chroma_check_state(decode_selected, composite)
 
-        page = 1 if self.use_profile_file_check.isChecked() else 0
-        self.profile_stack.setCurrentIndex(page)
-        self.profile_button_stack.setCurrentIndex(page)
-        self.profile_selector.setEnabled(decode_selected and not profile_file_selected)
-        self.profile_file_edit.setEnabled(profile_file_selected)
-        self.profile_file_browse_button.setEnabled(profile_file_selected)
-        self.refresh_profiles_button.setEnabled(decode_selected and not profile_file_selected)
+        page = 1 if self.use_params_file_check.isChecked() else 0
+        self.params_stack.setCurrentIndex(page)
+        self.params_button_stack.setCurrentIndex(page)
+        self.params_file_edit.setEnabled(params_selected)
+        self.params_file_browse_button.setEnabled(params_selected)
         mt_on = decode_selected and self.threads_spin.value() > 0
         self.mt_distance_auto_check.setEnabled(mt_on)
         self.mt_distance_size_spin.setEnabled(mt_on and not self.mt_distance_auto_check.isChecked())
@@ -1018,7 +1028,7 @@ class DecodeLauncherWindow(QWidget):
         self.command_preview.setText(self._terminal_preview_command(tool))
         self.tool_combo.setToolTip(tool.notes)
         detected = list(self._detected_fields)
-        if self._detected_profile and not self.use_profile_file_check.isChecked():
+        if self._detected_profile:
             detected.insert(0, f"profile {self._detected_profile}")
         tip = DETECT_FROM_NAME_TIP
         if detected:
@@ -1040,14 +1050,21 @@ class DecodeLauncherWindow(QWidget):
         info = flac_streaminfo(self.input_edit.text().strip())
         return info[0] if info else None
 
+    def _params_file(self) -> str:
+        if not self.use_params_file_check.isChecked():
+            return ""
+        return self.params_file_edit.text().strip()
+
+    def _params_field_rate_hz(self) -> Optional[float]:
+        """Twice the params file's FPS, when it overrides the profile's."""
+        path = self._params_file()
+        return params_field_rate_hz(path) if path else None
+
     def _apply_auto_mt_distance(self) -> None:
         threads = self.threads_spin.value()
         rate_mhz = self._input_rate_mhz()
-        if self.use_profile_file_check.isChecked():
-            system = ""
-        else:
-            system = decode_detect.split_profile_name(self.profile_selector.profile())[0]
-        field_rate = decode_detect.field_rate_hz(system)
+        system = decode_detect.split_profile_name(self.profile_selector.profile())[0]
+        field_rate = self._params_field_rate_hz() or decode_detect.field_rate_hz(system)
         samples_per_field = rate_mhz * 1e6 / field_rate
         memory = available_memory_bytes()
         samples = input_sample_count(
@@ -1100,14 +1117,11 @@ class DecodeLauncherWindow(QWidget):
         """(Re)start the debounce timer for the composite-profile check."""
         self._composite_check_timer.start()
 
-    def _composite_check_key(self) -> Optional[str]:
-        """Selection key for the composite check: the active profile file path
-        (profile-file mode) or the profile name (embedded profile mode)."""
-        if self.use_profile_file_check.isChecked():
-            path = self.profile_file_edit.text().strip()
-            return f"file:{path}" if path else None
+    def _composite_check_key(self) -> Optional[tuple[str, str]]:
+        """Selection key for the composite check: the profile name and the
+        params file in use ("" for none)."""
         name = self.profile_selector.profile()
-        return f"profile:{name}" if name else None
+        return (name, self._params_file()) if name else None
 
     def _run_composite_check(self) -> None:
         """Resolve whether the current selection is a composite (CVBS) profile
@@ -1120,21 +1134,17 @@ class DecodeLauncherWindow(QWidget):
             if cached is not None:
                 self._profile_composite = cached
             else:
+                name, params = key
                 try:
-                    if key.startswith("file:"):
-                        composite = profile_is_composite(
-                            profile_file=key[len("file:") :], timeout_seconds=10
-                        )
-                    else:
-                        composite = profile_is_composite(
-                            profile=key[len("profile:") :], timeout_seconds=10
-                        )
+                    composite = profile_is_composite(
+                        name, params_file=params or None, timeout_seconds=10
+                    )
                 except Exception:
                     composite = None
                 self._profile_composite = composite
-                if composite is not None and key.startswith("profile:"):
-                    # Embedded profile names are immutable for the session;
-                    # profile files can change on disk, so only names are cached.
+                if composite is not None and not params:
+                    # Embedded profiles are fixed for the session; a params
+                    # file can change on disk, so only plain profiles are cached.
                     self._composite_query_cache[key] = composite
         self._refresh_tool_state()
 
@@ -1241,18 +1251,17 @@ class DecodeLauncherWindow(QWidget):
         if self.subdeemp_check.isChecked():
             args.append("--subdeemp")
 
-        if self.use_profile_file_check.isChecked():
-            profile_file = self.profile_file_edit.text().strip()
-            if strict and not profile_file:
-                raise RuntimeError("Select a profile JSON file or disable profile file mode.")
-            if profile_file:
-                args += ["--profile-file", profile_file]
-        else:
-            profile = self.profile_selector.profile()
-            if strict and not profile:
-                raise RuntimeError("Select a profile.")
-            if profile:
-                args += ["--profile", profile]
+        profile = self.profile_selector.profile()
+        if strict and not profile:
+            raise RuntimeError("Select a profile.")
+        if profile:
+            args += ["--profile", profile]
+        if self.use_params_file_check.isChecked():
+            params_file = self.params_file_edit.text().strip()
+            if strict and not params_file:
+                raise RuntimeError("Select a params JSON file or untick Use params JSON file.")
+            if params_file:
+                args += ["--params-file", params_file]
 
         extra = self.extra_args_edit.text().strip()
         if extra:
@@ -1349,15 +1358,15 @@ class DecodeLauncherWindow(QWidget):
             self._output_manually_set = True
             self.output_edit.setText(selected)
 
-    def _browse_profile_file(self) -> None:
+    def _browse_params_file(self) -> None:
         selected, _ = QFileDialog.getOpenFileName(
             self,
-            "Select profile JSON file",
-            self.profile_file_edit.text().strip() or str(self._effective_working_directory()),
+            "Select params JSON file",
+            self.params_file_edit.text().strip() or str(self._effective_working_directory()),
             "JSON files (*.json);;All files (*)",
         )
         if selected:
-            self.profile_file_edit.setText(selected)
+            self.params_file_edit.setText(selected)
 
     def _output_to_tbc_candidate(self, output_value: str) -> Optional[Path]:
         if not output_value.strip():

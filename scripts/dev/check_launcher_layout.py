@@ -4,7 +4,7 @@
 Opens the launcher off-screen, records the on-window geometry of every
 visible widget, drives the selections that change labels and choices (profile
 parts, a composite profile, file-name detection, thread count, the profile
-JSON swap) and reports any widget whose position or size changed. Exits 1 if
+params JSON path) and reports any widget whose position or size changed. Exits 1 if
 anything moved.
 
 Run from the repository root:
@@ -76,8 +76,8 @@ steps = [
         ),
     ),
     ("4 threads", lambda: window.threads_spin.setValue(4)),
-    ("profile JSON ticked", lambda: window.use_profile_file_check.setChecked(True)),
-    ("profile JSON unticked", lambda: window.use_profile_file_check.setChecked(False)),
+    ("params JSON ticked", lambda: window.use_params_file_check.setChecked(True)),
+    ("params JSON unticked", lambda: window.use_params_file_check.setChecked(False)),
 ]
 
 moved_total = 0

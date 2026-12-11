@@ -428,15 +428,16 @@ def list_profiles(timeout_seconds: int = 20) -> list[str]:
 
 
 def profile_is_composite(
-    profile: Optional[str] = None,
-    profile_file: Optional[str] = None,
+    profile: str,
+    params_file: Optional[str] = None,
     *,
     level: str = MICROARCH_AUTO,
     timeout_seconds: int = 20,
 ) -> Optional[bool]:
     """Return True/False for whether a profile writes a single combined CVBS .tbc.
 
-    Flattens the profile through the tape-decode binary (`write-profile --out -`).
+    Flattens the profile, with a vhs-decode params file's overrides when given,
+    through the tape-decode binary (`write-profile --out -`).
     True for composite-colour formats (e.g. SMPTE Type C, Quadruplex - the luma
     output already contains the combined composite) and for direct-composite
     SECAM (Type C / Quadruplex: SECAM colour system with no chroma carrier
@@ -446,12 +447,9 @@ def profile_is_composite(
     profile, malformed JSON) - callers should treat that as "unknown" and
     fall back to their default behaviour.
     """
-    if (profile is None) == (profile_file is None):
-        return None
-    if profile is not None:
-        args = ["write-profile", "--profile", profile, "--out", "-"]
-    else:
-        args = ["write-profile", "--profile-file", str(profile_file), "--out", "-"]
+    args = ["write-profile", "--profile", profile, "--out", "-"]
+    if params_file:
+        args += ["--params-file", str(params_file)]
     command = build_tape_decode_command(args, level=level)
     try:
         completed = subprocess.run(
@@ -614,6 +612,17 @@ def flac_streaminfo(path: str) -> Optional[tuple[float, int]]:
     rate = (head[18] << 12) | (head[19] << 4) | (head[20] >> 4)
     total = ((head[21] & 0x0F) << 32) | int.from_bytes(head[22:26], "big")
     return (rate / 1000.0, total) if rate else None
+
+
+def params_field_rate_hz(path: str) -> Optional[float]:
+    """Field rate set by a vhs-decode params file: twice its sys_params FPS,
+    or None when it does not set one (or cannot be read)."""
+    try:
+        with open(path, encoding="utf-8") as stream:
+            fps = json.load(stream).get("sys_params", {}).get("FPS")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return 2.0 * float(fps) if isinstance(fps, (int, float)) and fps > 0 else None
 
 
 def input_sample_count(path: str, input_format: str) -> Optional[int]:
