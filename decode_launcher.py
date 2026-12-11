@@ -23,6 +23,7 @@ from decode_runtime import (
     flac_streaminfo,
     input_sample_count,
     params_field_rate_hz,
+    physical_core_count,
     mt_peak_bytes,
     build_tape_decode_command,
     child_environment,
@@ -115,13 +116,6 @@ WINDOWS_APP_USER_MODEL_ID = "harrypm.tape_decode_rust_gui.decode_launcher"
 # Linux taskbar identity: must equal the AppImage's decode-rust-gui.desktop
 # basename / Icon and its StartupWMClass (resources/appimage/).
 LINUX_APP_IDENTITY = "decode-rust-gui"
-
-def _default_mt_threads() -> int:
-    """Return a high-side rounded default at ~80% of system logical threads."""
-    system_threads = max(1, os.cpu_count() or 1)
-    # Round up so we bias toward the higher nearby integer ("nearest high number").
-    return max(1, (system_threads * 8 + 9) // 10)
-
 
 def _split_user_args(extra_args: str, *, strict: bool = True) -> list[str]:
     if not extra_args.strip():
@@ -675,7 +669,7 @@ class DecodeLauncherWindow(QWidget):
 
         self.threads_spin = QSpinBox()
         self.threads_spin.setRange(0, max(64, os.cpu_count() or 1))
-        self.threads_spin.setValue(_default_mt_threads())
+        self.threads_spin.setValue(physical_core_count())
         self.mt_distance_size_spin = QSpinBox()
         self.mt_distance_size_spin.setRange(1, 1000000)
         self.mt_distance_size_spin.setValue(80)

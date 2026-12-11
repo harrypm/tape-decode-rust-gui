@@ -134,6 +134,22 @@ It renders off-screen in the launcher's own dark theme (needs a built
 Update menu onto the window image. Re-run it after a visible form change and
 attach the images to the release.
 
+## Thread count
+
+The Threads box starts at the physical core count
+(`decode_runtime.physical_core_count`): distinct package/core pairs in the
+process's affinity set from `/sys` on Linux, `RelationProcessorCore` records
+from `GetLogicalProcessorInformationEx` on Windows, `hw.physicalcpu` on macOS,
+else the logical CPU count. Hyper-threaded siblings share a core's SIMD units,
+so threads past one per core add contention, not throughput. On the 18-core /
+36-thread i9-7980XE (`PAL_HI8`, 40 MHz FLAC, distance 40, 75 s from 30 s in):
+
+| threads | luma written in 75 s | time to 1000 fields |
+|---|---|---|
+| 18 (physical cores) | 1080 MB | 44.3 s |
+| 29 (old default: 80 % of logical CPUs) | 1022 MB | 45.1 s |
+| 36 (logical CPUs) | 1025 MB | 46.7 s |
+
 ## Auto `--mt-distance-size`
 
 `tape-decode` multithreads by starting a decoder every `distance` fields and

@@ -560,6 +560,70 @@ MT_SEGMENTS_PER_THREAD = 2
 RAW_SAMPLE_BYTES = {"u8": 1, "s8": 1, "s16le": 2, "u16le": 2, "f32le": 4}
 
 
+def _linux_physical_cores() -> Optional[int]:
+    """Distinct (package, core) pairs among the CPUs this process may run on."""
+    try:
+        cpus = sorted(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cpus = list(range(os.cpu_count() or 0))
+    cores = set()
+    for cpu in cpus:
+        topology = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology")
+        try:
+            package = (topology / "physical_package_id").read_text().strip()
+            core = (topology / "core_id").read_text().strip()
+        except OSError:
+            return None
+        cores.add((package, core))
+    return len(cores) or None
+
+
+def _windows_physical_cores() -> Optional[int]:
+    """RelationProcessorCore records from GetLogicalProcessorInformationEx."""
+    relation_processor_core = 0
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    length = ctypes.c_ulong(0)
+    kernel32.GetLogicalProcessorInformationEx(relation_processor_core, None, ctypes.byref(length))
+    if not length.value:
+        return None
+    buffer = ctypes.create_string_buffer(length.value)
+    if not kernel32.GetLogicalProcessorInformationEx(
+        relation_processor_core, buffer, ctypes.byref(length)
+    ):
+        return None
+    # Each record starts with DWORD Relationship, DWORD Size.
+    count, offset = 0, 0
+    while offset + 8 <= length.value:
+        relationship, size = (
+            int.from_bytes(buffer.raw[offset + i : offset + i + 4], "little") for i in (0, 4)
+        )
+        if size <= 0:
+            break
+        count += relationship == relation_processor_core
+        offset += size
+    return count or None
+
+
+def physical_core_count() -> int:
+    """Physical CPU cores, counting each hyper-threaded core once. Falls back
+    to the logical CPU count when the topology cannot be read."""
+    try:
+        if sys.platform.startswith("linux"):
+            cores = _linux_physical_cores()
+        elif os.name == "nt":
+            cores = _windows_physical_cores()
+        elif sys.platform == "darwin":
+            out = subprocess.run(
+                ["sysctl", "-n", "hw.physicalcpu"], capture_output=True, text=True, timeout=5
+            ).stdout.strip()
+            cores = int(out) if out else None
+        else:
+            cores = None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        cores = None
+    return max(1, cores or os.cpu_count() or 1)
+
+
 def available_memory_bytes() -> Optional[int]:
     """Memory available to a new process, or None when it cannot be read."""
     try:
