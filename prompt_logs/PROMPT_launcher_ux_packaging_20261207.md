@@ -144,3 +144,34 @@ Verification: cargo test tape-decode + tape-decode-cli pass (11); SELFTEST OK;
 layout check nothing moved; launcher preview shows --mt-threads 18
 --ire0-adjust backporch,hsync and no --fm-audio-notch; NTSC_BETAMAX_HIFI
 decode builds the 4-carrier notch. No release cut.
+
+## 2026-12-11: performance against upstream; build fixes; Auto level
+Requests: "see if there is any profroamce diff with upstream?"; then "apply
+fixes and make auto selection more robust based on real hardware selection".
+
+Findings (i9-7980XE, PAL_HI8 40 MHz FLAC, offset 30 s, single thread, 60 s):
+- upstream a2206f0, nightly, -C target-cpu=x86-64-v3: 412-416 MB.
+- fork, stable, -C target-feature=+avx,+avx2 (fork CI v3): 138 MB. 18 call
+  sites into compiler_builtins software fma (no FMA in the feature set).
+- fork, stable, target-cpu=x86-64-v3: 377 MB; nightly adds ~4 %
+  (nightly_portable_simd kernels).
+- Fork code matched upstream up to 78c8c6f; 5fada22 (setup-only notch change)
+  measured 7-11 % slower steady-state under 16 codegen units (sosfiltfilt,
+  Decoder::decode, try_get_pulses codegen shifted); not JCC alignment, not
+  heap/env layout. With codegen-units = 1 it is 2 % faster than upstream.
+- Final tree as new CI builds it: 7.0 MB/s vs upstream 6.89 MB/s steady,
+  identical output; at 18 threads 29.2 MB/s vs 20.3 for the old CI build.
+
+Done (fork/master 163b50c):
+- 5182c59 codegen-units = 1.
+- d723024 CI: -C target-cpu=x86-64[-vN] via --config target.<triple>.rustflags
+  (appends to .cargo/config.toml; RUSTFLAGS had dropped Windows crt-static and
+  link args), nightly toolchain, all four workflows.
+- bb2afaa `tape-decode cpu-level` (std runtime detection incl. XGETBV).
+- 7653040 Auto: ask v1 build for the level, run only builds <= it; fallback to
+  the old probe; launcher names the level, greys out higher ones; self-test.
+- 163b50c README, dev note, screenshots.
+
+Verification: cargo test pass; SELFTEST OK (and fails when no build answers
+cpu-level); layout OK; simulated v3 host with stand-in builds: v4 never run.
+CI dispatch (no release) run 48711639661 started to check nightly builds.
