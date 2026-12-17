@@ -19,7 +19,10 @@ dnf -y -q install \
   libglvnd-egl libglvnd-glx libglvnd-opengl mesa-libEGL mesa-libGL \
   fontconfig freetype dbus-libs libxkbcommon libxkbcommon-x11 \
   libxcb xcb-util-cursor xcb-util-wm xcb-util-image xcb-util-keysyms xcb-util-renderutil \
-  libX11-xcb libXext libXrender libSM libICE
+  libX11-xcb libXext libXrender libSM libICE \
+  gtk3 cups-libs
+# gtk3 and cups-libs: the bundled Qt GTK3 theme and print support plugins need them, and
+# PyInstaller bundles what they link to, as the Ubuntu-built releases did.
 
 # python3 / pip resolve to 3.12, the version the launcher bundle is built and tested with.
 alternatives --set python3 /usr/bin/python3.12 2>/dev/null || ln -sf /usr/bin/python3.12 /usr/local/bin/python3

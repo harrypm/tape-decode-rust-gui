@@ -85,7 +85,7 @@ def _discover_glvnd_libs() -> list[tuple[str, str]]:
     """
     sonames = ("libEGL.so.1", "libGL.so.1", "libGLdispatch.so", "libGLX.so.0")
     search_dirs: list[str] = []
-    for root in ("/usr/lib", "/lib"):
+    for root in ("/usr/lib64", "/lib64", "/usr/lib", "/lib"):  # lib64: EL/Fedora layout
         search_dirs.append(root)
         try:
             for entry in os.listdir(root):
