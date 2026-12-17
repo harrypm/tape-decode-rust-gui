@@ -318,20 +318,40 @@ jobs:
             target: x86_64-unknown-linux-gnu
             appimagetool: appimagetool-x86_64.AppImage
             appimage_arch: x86_64
+            el9: true
             artifact_suffix: x86_64
           - arch: arm64
             runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             appimagetool: appimagetool-aarch64.AppImage
             appimage_arch: aarch64
+            el9: false
             artifact_suffix: arm64
     runs-on: ${{ matrix.runner }}
+    # x86_64 builds in AlmaLinux 9 (glibc 2.34, the floor of the PyQt6 6.10+ x86_64 wheels): the bundle
+    # then runs on EL9, Debian 12, Ubuntu 22.04 and every newer distro. Built on Ubuntu 22.04 it needed
+    # glibc 2.35 and failed on AlmaLinux 9 (linux-distro-harness, 2026-12-17). arm64 stays on the
+    # Ubuntu 24.04 runner: PyQt6's aarch64 wheels need glibc 2.39 themselves.
+    container: ${{ matrix.el9 && 'almalinux:9' || '' }}
+    defaults:
+      run:
+        shell: bash
     steps:
+      - name: Install git (checkout needs it to fetch the tags)
+        if: matrix.el9
+        run: dnf -y -q install git
+
       - name: Checkout
         uses: actions/checkout@v6
         with:
           fetch-depth: 0
           fetch-tags: true
+
+      - name: Set up the EL9 build environment (Python 3.12, Rust, Qt xcb libraries)
+        if: matrix.el9
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          bash scripts/ci/setup-el9.sh "${{ matrix.target }}"
 
       - name: Resolve build version
         id: version
@@ -349,6 +369,7 @@ jobs:
           printf 'VERSION = "%s"\n' "${VERSION}" > decode_version.py
 
       - name: Install Rust toolchain
+        if: ${{ !matrix.el9 }}
         uses: dtolnay/rust-toolchain@nightly
         with:
           targets: ${{ matrix.target }}
@@ -413,11 +434,13 @@ jobs:
           fi
 
       - name: Setup Python (for decode launcher)
+        if: ${{ !matrix.el9 }}
         uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
       - name: Install system libraries needed for complete PyQt6 xcb + GL plugin collection
+        if: ${{ !matrix.el9 }}
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
