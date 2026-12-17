@@ -177,8 +177,21 @@ jobs:
           wget -q "https://github.com/AppImage/AppImageKit/releases/download/continuous/${APPIMAGE_TOOL}"
           chmod +x "${APPIMAGE_TOOL}"
           "./${APPIMAGE_TOOL}" --appimage-extract
-          env -u SOURCE_DATE_EPOCH ARCH=${{ matrix.appimage_arch }} ./squashfs-root/AppRun AppDir "${APPIMAGE_NAME}"
+          # The static type2 runtime: AppImageKit's own runtime needs libfuse2, which Ubuntu 22.04+, Debian 13,
+          # Fedora, openSUSE, EL and Arch no longer install, so the AppImage would not start there as is
+          # (linux-distro-harness, 2026-12-17). The static one only needs fusermount/fusermount3.
+          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o appimage-runtime \
+            "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-${{ matrix.appimage_arch }}"
+          test -s appimage-runtime
+          env -u SOURCE_DATE_EPOCH ARCH=${{ matrix.appimage_arch }} ./squashfs-root/AppRun \
+            --runtime-file appimage-runtime AppDir "${APPIMAGE_NAME}"
           chmod +x "${APPIMAGE_NAME}"
+          # The runtime is the first ~1 MB; the old one names libfuse.so.2, the static one does not.
+          head -c 1048576 "${APPIMAGE_NAME}" > appimage-head.bin
+          if grep -aq 'libfuse\.so\.2' appimage-head.bin; then
+            echo "::error::the AppImage carries the libfuse2 runtime, not the static type2 runtime"
+            exit 1
+          fi
 
           # Self-test the final AppImage: proves PyQt6 + Qt platform plugin +
           # the bundled tape-decode binary all work inside the shipped artifact.
