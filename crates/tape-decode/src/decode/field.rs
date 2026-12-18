@@ -343,7 +343,9 @@ fn get_phase_sequence(
     const BURST_CHECK_SKIP_LINES: usize = 16;
 
     let chroma_rotation = spec.decoder_chroma_rotation.map(|v| (v[0], v[1]));
-    let do_phase_rotation_check = spec.rf_detect_chroma_track_phase && chroma_rotation.is_some();
+    let do_phase_rotation_check = spec.rf_detect_chroma_track_phase
+        && chroma_rotation.is_some()
+        && !spec.track_phase_by_field;
     let is_ntsc = spec.color_system == ColorSystem::Ntsc;
     let output_lines = field.output_lines();
     let rotation_check_start_line = output_lines.end - BURST_CHECK_SKIP_LINES;
@@ -460,7 +462,7 @@ fn get_phase_rotation_sequence(
     let burst_check_start = BURST_CHECK_SKIP_LINES;
     let burst_check_end = end as isize - BURST_CHECK_SKIP_LINES;
 
-    let flip_track_phase = if chroma_rotation.is_some() {
+    let flip_track_phase = if chroma_rotation.is_some() && !spec.track_phase_by_field {
         let mut delta_counts = [0usize; 4];
 
         for window in phase_sequence.windows(2) {
@@ -732,12 +734,24 @@ fn apply_burst_lock(
             Some(burst_start + burst_end),
         )
     };
+    let track_phase = if spec.track_phase_by_field {
+        // The first field's track is read with `--track-phase`, by default
+        // the second rotation index, the second field's with the other.
+        let first_field_track = spec.track_phase.unwrap_or(1);
+        if field.is_first_field.unwrap_or(false) {
+            first_field_track
+        } else {
+            1 - first_field_track
+        }
+    } else {
+        inter_field_state.track_phase
+    };
     let (next_track_phase, burst_lock) = get_phase_rotation_sequence(
         spec,
         field,
         &chroma,
         field.heterodyne(spec),
-        inter_field_state.track_phase,
+        track_phase,
         (burst_start, burst_end),
         prev_burst_start_line,
     );
