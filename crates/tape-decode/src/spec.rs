@@ -200,6 +200,13 @@ pub struct DecoderSpec {
     /// Black pedestal above blanking in IRE.
     pub(crate) black_ire: f64,
     pub(crate) track_phase: Option<i64>,
+    /// The chroma track phase follows the field parity instead of being
+    /// detected from the bursts: the two tracks rotate the chroma half a turn
+    /// per line apart, which turns the alternating PAL burst into another
+    /// valid alternating burst (the colours rotated by a quarter turn), so
+    /// only the head, which records a fixed field of each frame, tells the
+    /// tracks apart.
+    pub(crate) track_phase_by_field: bool,
     pub(crate) wow_level_adjust_smoothing: f32,
     pub(crate) wow_interpolation_method: WowInterpolation,
     // TBC resampling weights, built once and shared by every field.
@@ -808,6 +815,10 @@ impl DecoderSpec {
                 bail!("Track phase requires a format with chroma rotation");
             }
         }
+        let track_phase_by_field = rf_color_system == ColorSystem::Pal
+            && decoder_params
+                .chroma_rotation
+                .is_some_and(|[first, second]| (first - second).rem_euclid(4) == 2);
         let wow_level_adjust_smoothing = request
             .wow_level_adjust_smoothing
             .unwrap_or(sys_params.frame_lines.line_count() as f32 / 2.0);
@@ -930,6 +941,7 @@ impl DecoderSpec {
 
             black_ire,
             track_phase,
+            track_phase_by_field,
             wow_level_adjust_smoothing,
             wow_interpolation_method: request.wow_interpolation_method,
             sinc_lut: SincLut::new(),

@@ -227,6 +227,7 @@ struct DecodeArgs {
     #[arg(long, num_args = 0..=1, default_missing_value = "true", require_equals = true)]
     cafc: Option<bool>,
     /// Force a chroma track phase instead of using the detected/default phase.
+    /// For N-Linha it is the first field's track (default 1).
     #[arg(long)]
     track_phase: Option<i64>,
     /// Detect chroma track phase from the decoded signal.
