@@ -1,7 +1,7 @@
 use sci_rs::signal::filter::design::Sos;
 use sci_rs::signal::filter::sosfiltfilt_dyn;
 
-const SOSFILTFILT_STACK_MAX_SECTIONS: usize = 12;
+const SOSFILTFILT_STACK_MAX_SECTIONS: usize = 22;
 
 /// Narrow a designed SOS cascade to the representation used by the filter
 /// runtime here. Only the coefficients are carried; the steady-state delay
@@ -49,6 +49,7 @@ fn sosfiltfilt(sos: &[Sos<f32>], input_array: &[f32]) -> Vec<f32> {
         10 => sosfiltfilt_stack::<10>(sos, input_array),
         11 => sosfiltfilt_stack::<11>(sos, input_array),
         12 => sosfiltfilt_stack::<12>(sos, input_array),
+        22 => sosfiltfilt_stack::<22>(sos, input_array),
         _ => sosfiltfilt_dyn(input_array.iter().copied(), sos),
     }
 }

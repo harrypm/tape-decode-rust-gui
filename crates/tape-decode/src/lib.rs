@@ -1,6 +1,7 @@
 #![cfg_attr(nightly_portable_simd, feature(portable_simd))]
 
 mod decode;
+mod hifi;
 mod optimized;
 mod request;
 mod spec;
@@ -8,6 +9,10 @@ mod spec;
 pub use decode::{
     Decoder, DecoderMetadata, DropOuts, FieldInfoEntry, LumaOutput, VitsMetrics, WriteableField,
     BLOCKSIZE,
+};
+pub use hifi::{
+    AudioMode, CompanderParams, DropoutMode, EnvelopeDetection, Finisher, HifiRequest, HifiSpec,
+    PostProcessor, INTERMEDIATE_RATE,
 };
 pub use request::{
     BoostBpf, BoostRampFilter, ClampAgc, ColorSystem, DecodeOptions, DecodeProfile, DecodeRequest,
