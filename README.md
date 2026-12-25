@@ -151,9 +151,7 @@ Options:
           Treat NTSC black level as 0 IRE instead of 7.5 IRE
 
       --level-adjust <LEVEL_ADJUST>
-          Fraction by which the metadata's black level is lowered and its white level raised: black16bIRE * (1 - x), white16bIRE * (1 + x)
-          
-          [default: 0.1]
+          Fraction by which the metadata's black level is lowered and its white level raised: black16bIRE * (1 - x), white16bIRE * (1 + x). Defaults to the profile's, 0.1 for tape and 0 for CVBS
 
       --ire0-adjust <MODE>
           Adjust the video levels from each field's sync and blanking: backporch, hsync, or both separated by a comma
@@ -161,6 +159,20 @@ Options:
           Possible values:
           - backporch: Set the black level from each field's back porch level
           - hsync:     Scale the levels from each field's sync tip to back porch distance, which corrects AGC errors on second-generation tapes
+
+      --no-auto-sync
+          Take a CVBS capture's levels as recorded, with the sync tip at negative full scale, instead of measuring them from each field's sync
+
+      --clamp-agc
+          Clamp every line of a CVBS capture to the blanking level and set the gain from the sync pulses
+
+      --agc-gain-factor <FACTOR>
+          Factor on the gain --clamp-agc sets; above 1 lowers the white level
+          
+          [default: 1]
+
+      --agc-set-gain <FRACTION>
+          Fix the gain of --clamp-agc: the sync tip to blanking distance as a fraction of the input's full scale
 
       --high-boost <HIGH_BOOST>
           Override the profile's RF high-boost multiplier
@@ -225,6 +237,9 @@ Options:
 
       --disable-right-hsync
           Disable the right-edge hsync zero-crossing refinement
+
+      --right-hand-hsync
+          Use the right-edge hsync zero-crossing refinement on a profile that leaves it off (CVBS), which helps on tape sources
 
       --fallback-vsync[=<FALLBACK_VSYNC>]
           Override fallback vsync recovery; omitting the value enables it
@@ -389,13 +404,14 @@ The launcher defaults to guided `tape-decode decode` command creation and can al
 
 > The Update menu.
 
-- **Profile**: pick the tape with three linked dropdowns, **System** (PAL, NTSC, SECAM, MESECAM, PAL-M, N-Linha, 405-line, 819-line), **Format** (full names: VHS, S-VHS, Betamax (β), SuperBeta (β), Video8, Hi8, U-matic, Video 2000, Philips VCR, EIAJ Type I, 1" Type-B, 1" Type-C, 2" Quad, VHD (Video High Density)) and **Speed** (SP, LP, EP / SLP, VP, ET, HiFi, U-matic low/high band). Each dropdown only offers what exists for the choices to its left; the resulting profile name is shown beside them.
+- **Profile**: pick the tape with three linked dropdowns, **System** (PAL, NTSC, SECAM, MESECAM, PAL-M, N-Linha, 405-line, 819-line), **Format** (full names: VHS, S-VHS, Betamax (β), SuperBeta (β), Video8, Hi8, U-matic, Video 2000, Philips VCR, EIAJ Type I, 1" Type-B, 1" Type-C, 2" Quad, VHD (Video High Density), Composite Video (CVBS)) and **Speed** (SP, LP, EP / SLP, VP, ET, HiFi, U-matic low/high band). Each dropdown only offers what exists for the choices to its left; the resulting profile name is shown beside them.
 - **Use params JSON file** overrides parameters of the selected profile with a vhs-decode params JSON (`--params-file`), the same file vhs-decode's `--params_file` takes. See [Notes → Params JSON](#notes).
 - **Detect profile/format from file name** (on by default): choosing an input such as `VHS_NTSC_LP_Tape_02.flac`, `NTSC_βmax_HiFi.flac` or `PAL U-Matic SP 28.6msps.u8` sets the profile, the input format (from the extension) and the sample rate (from an `NNmsps` / `NNMHz` token). Parts the name leaves out are kept from the current selection, and a frequency you typed is never replaced.
 - **Frequency** left blank uses the rate in a FLAC capture's header (FLAC stores 40 MHz as 40000 Hz), else 40 MHz. The rate is written to the `.tbc.json` as `videoParameters.rfSourceSampleRate` in Hz, which tbc-tools' audio alignment reads.
 - **MT distance size → Auto** (on by default) sizes `--mt-distance-size` from available memory, the thread count, the sample rate, the system's field rate and the input length; hover it to see the working and the estimated peak memory. Untick Auto to set it by hand.
 - **Threads** defaults to the number of physical CPU cores, counting each hyper-threaded core once: on an 18-core / 36-thread i9-7980XE decoding PAL Hi8 for 75 s, 18 threads wrote about 5 % more output than 29 or 36 threads did.
 - Stock decode options: **IRE0 adjust** = Back porch + H-sync (`--ire0-adjust backporch,hsync`), **FM audio notch Q** = Profile default (no flag: Q 1 for Video8, Hi8 and NTSC Betamax Hi-Fi, off for the rest), **Detect chroma track phase** on, **sub-deemphasis** on.
+- **Composite Video (CVBS)** profiles decode a capture of the composite video signal itself. The form then shows the CVBS options, all off by default, in the places of the FM recording ones above: **Clamp + AGC** (`--clamp-agc`) with its **AGC gain factor** (`--agc-gain-factor`), **Fixed levels** (`--no-auto-sync`) and **Right-hand hsync** (`--right-hand-hsync`). See [Usage → Examples](#examples).
 - **File** menu: open input, choose output, open params JSON, launch tbc-analyse, quit. **Update** menu: version, check for updates, check at startup, open the releases page.
 
 ### Run from source
@@ -533,6 +549,28 @@ tape-decode decode \
 
 Colour is decoded downstream from that single combined `.tbc` (e.g. `tbc-chroma-decoder --input-json decoded.tbc.json decoded.tbc`).
 
+**Composite video (CVBS) captures**
+
+The `NTSC_CVBS`, `PAL_CVBS`, `MPAL_CVBS` (PAL-M) and `SECAM_CVBS` profiles decode a direct capture of a composite video signal, the port of vhs-decode's `cvbs-decode`: the samples are the video, so there is no FM demodulation, de-emphasis or dropout detection, and the sync, time base correction and output are the tape decoder's. Like the composite tape formats they write a single `.tbc`, at the capture's own sample rate (no resampling).
+
+```bash
+tape-decode decode \
+  --luma-out decoded.tbc \
+  --metadata-out decoded.tbc.json \
+  --profile PAL_CVBS \
+  --input-format flac \
+  --mt-threads 8 \
+  cvbs_capture.flac
+```
+
+- The levels are measured from each field's sync tip and back porch, so the capture's gain and offset do not matter. `--no-auto-sync` takes them as recorded instead, with the sync tip at negative full scale and white near positive full scale.
+- `--clamp-agc` clamps every line to its blanking level and sets each field's gain from its sync depth, for captures whose level drifts or hums. `--agc-gain-factor` scales that gain (above 1 lowers white); `--agc-set-gain` fixes it, as the sync tip to blanking distance in fractions of the input's full scale.
+- NTSC lines are locked to the colour burst, which also gives each field its place in the four-field colour sequence (`fieldPhaseID`); `--disable-burst-hsync` leaves them on the sync alone.
+- The right-edge hsync refinement is off for a clean source; `--right-hand-hsync` turns it on for a capture of tape playback.
+- The sidecar's black and white are the standard levels (`--level-adjust` defaults to 0 here, 0.1 on tape profiles).
+- The luma band is limited to the video bandwidth before the 4fsc resample (`video_lpf_freq`: 12 MHz for 525-line, 14 MHz for 625-line, half of which is the -6 dB point), which keeps noise above the output's Nyquist frequency from folding into the picture.
+- `--nldeemp` and `--subdeemp` are refused. `MPAL_CVBS` has been tested on hacktv-generated PAL-M only, not yet on a hardware capture.
+
 **Livestream 40 MHz PAL VHS from `/dev/cxadc0`**
 
 ```bash
@@ -592,7 +630,7 @@ vhs-decode names that tape-decode stores under another name or inside a group:
 
 All other names are the same in both (`ire0`, `hz_ire`, `vsync_ire`, `fsc_mhz`, `video_lpf_freq`, `color_under_carrier`, `chroma_bpf_upper`, `chroma_rotation`, `video_eq`, ...). A group that is off in the profile (for example `video_bpf` on VHS) is turned on by setting all of its parameters. vhs-decode's `video_eq` bands carry a `gain` that vhs-decode itself does not read; it is dropped.
 
-tape-decode parameters with no vhs-decode counterpart, named in the same style: `color_system` (`sys_params`), `chroma_offset`, `chroma_deemphasis_enabled`, `is_composite_color`, `nonlinear_bandpass_order` (`rf_params`).
+tape-decode parameters with no vhs-decode counterpart, named in the same style: `color_system` (`sys_params`), `chroma_offset`, `chroma_deemphasis_enabled`, `is_composite_color`, `baseband`, `nonlinear_bandpass_order` (`rf_params`).
 
 vhs-decode parameters tape-decode does not use (reported, not applied): `sys_params` `LD_VITS_code_slices`, `analog_audio`, `audio_lfreq`, `audio_rfreq`, `audio_rfreq_AC3`, `fieldPhases`, `firstFieldH`, `outfreq`, `outlinelen_pilot`, `pilot_mhz`; `rf_params` `MTF_basemult`, `MTF_freq`, `MTF_poledist`, `audio_filterorder`, `audio_filterwidth`, `audio_notchorder`, `audio_notchwidth`, `boost_rf_linear_double`, `deemph_tau`, `luma_carrier`, `video_bpf_high_order`, `video_bpf_low_order`, `video_bpf_supergauss`, `video_deemp`, `video_hpf_freq`, `video_hpf_order`.
 
@@ -601,7 +639,7 @@ vhs-decode parameters tape-decode does not use (reported, not applied): `sys_par
 <details>
 <summary>Metadata: System and Format in the <code>.tbc.json</code></summary>
 
-With `--profile`, the sidecar's `system` and `tapeFormat` come from the profile name (`NTSC_VHS_LP` gives NTSC / VHS). A `--profile-file` profile has no name: `system` comes from its line standard and colour system (`PAL`, `NTSC`, `MPAL` for 525-line PAL, `SECAM`, `405`, `819`) and `tapeFormat` is `custom`. A params file does not change either.
+With `--profile`, the sidecar's `system` and `tapeFormat` come from the profile name (`NTSC_VHS_LP` gives NTSC / VHS). A `--profile-file` profile has no name: `system` comes from its line standard and colour system (`PAL`, `NTSC`, `MPAL` for 525-line PAL, `SECAM`, `405`, `819`) and `tapeFormat` is `custom`. A params file does not change either. `medium` is `TAPE`, or `CVBS` for a composite video capture profile.
 
 </details>
 
