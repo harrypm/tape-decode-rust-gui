@@ -217,6 +217,7 @@ fn measure_vblank_sections(
     validpulses_valid: &[bool],
     meanlinelen: f64,
     field_lines: [f64; 2],
+    follows_field: bool,
 ) -> ([f64; 8], [f64; 4]) {
     let mut field_order_lengths = [-1.0; 4];
     let mut vblank_pulses = [-1.0; 8];
@@ -224,13 +225,20 @@ fn measure_vblank_sections(
     let mut last_pulse = -1isize;
     let mut group = 0usize;
     let mut field_group = 0usize;
+    // A field following another is read from about its opening vertical
+    // interval, so a pulse over half a field on belongs to the closing one,
+    // wherever within the opening interval the pulse train begins. A first
+    // field is read from anywhere, and its first interval opens it.
+    let closing_from = if follows_field {
+        (field_lines[0] + field_lines[1]) / 4.0
+    } else {
+        field_lines[0]
+    } * meanlinelen;
 
     for i in 0..validpulses_type.len() {
         if last_pulse != -1 && validpulses_valid[i] {
             let last_pulse_index = last_pulse as usize;
-            if group == 0
-                && validpulses_start[i] > validpulses_start[0] + field_lines[0] * meanlinelen
-            {
+            if group == 0 && validpulses_start[i] > validpulses_start[0] + closing_from {
                 group = 4;
                 field_group = 2;
             }
@@ -417,6 +425,7 @@ fn get_first_hsync_loc(
         validpulses_valid,
         meanlinelen,
         field_lines,
+        inter_field_state.prev_first_field != -1,
     );
 
     // The previous accepted field's order carries over the fields elapsed
