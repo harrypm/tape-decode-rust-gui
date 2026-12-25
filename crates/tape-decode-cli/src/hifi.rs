@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -118,6 +119,12 @@ pub struct HifiDecodeArgs {
     /// Number of demodulating threads; defaults to the number of CPUs.
     #[arg(long)]
     threads: Option<usize>,
+    /// Also write the audio to standard output as 16-bit WAV while it is decoded, for listening to a decode as it runs. Needs an output file.
+    #[arg(long)]
+    monitor: bool,
+    /// End the decode when standard input closes, finishing the files with the audio decoded so far: how a program that runs the decode stops it early. Not with the capture on standard input.
+    #[arg(long)]
+    stop_on_stdin_close: bool,
 
     /// What the output channels carry. Defaults to the format's own: stereo for VHS and Betamax, mid-side for Video8 and Hi8. The carriers are mixed after their noise reduction is undone.
     #[arg(long, value_enum, ignore_case = true)]
@@ -395,8 +402,11 @@ pub fn run(mut args: HifiDecodeArgs) -> Result<()> {
 
     // The outputs: one stereo file, or a mono file per programme.
     let to_stdout = args.outfile.as_os_str() == "-";
-    if to_stdout && (mode.dual_mono() || args.normalize) {
-        bail!("dual mono output and --normalize need an output file, not standard output");
+    if to_stdout && (mode.dual_mono() || args.normalize || args.monitor) {
+        bail!("dual mono output, --normalize and --monitor need an output file, not standard output");
+    }
+    if from_stdin && args.stop_on_stdin_close {
+        bail!("--stop-on-stdin-close watches standard input, which holds the capture here");
     }
     let wav_name = args
         .outfile
@@ -445,6 +455,24 @@ pub fn run(mut args: HifiDecodeArgs) -> Result<()> {
     };
     let mut reader = DecodeReader::new(open_source(input_file, args.input_format.into())?);
 
+    let stop = Arc::new(AtomicBool::new(false));
+    if args.stop_on_stdin_close {
+        let stop = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let mut input = std::io::stdin().lock();
+            let mut discarded = [0u8; 256];
+            loop {
+                match input.read(&mut discarded) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+            stop.store(true, Ordering::Relaxed);
+        });
+    }
+
     if args.bias_guess {
         if !reader.is_seekable() {
             bail!("--bias-guess reads the start of the input twice, which a pipe cannot be; use a file, or give --left-carrier and --right-carrier");
@@ -452,7 +480,7 @@ pub fn run(mut args: HifiDecodeArgs) -> Result<()> {
         tracing::info!("Measuring the carriers over the first {} seconds...", BIAS_GUESS_BLOCKS / 2);
         let mut sums = [0.0f64; 2];
         let mut blocks = 0u32;
-        demodulate_stream(&mut reader, &spec, threads, Some(BIAS_GUESS_BLOCKS), |block| {
+        demodulate_stream(&mut reader, &spec, threads, Some(BIAS_GUESS_BLOCKS), &stop, |block| {
             for (sum, offset) in sums.iter_mut().zip(spec.carrier_offsets(&block)) {
                 *sum += offset.unwrap_or(0.0);
             }
@@ -500,6 +528,13 @@ pub fn run(mut args: HifiDecodeArgs) -> Result<()> {
             finals.push(None);
         }
     }
+    let mut channel_lists: Vec<Vec<usize>> = targets.iter().map(|target| target.channels.clone()).collect();
+    if args.monitor {
+        let output = os::stdout_file().context("failed to open standard output for the monitor")?;
+        let writer = audio_out::create(output, AudioFormat::Wav, 2, request.output_rate_hz, false)?;
+        sinks.push(Sink::Audio(writer));
+        channel_lists.push(vec![0, 1]);
+    }
 
     tracing::info!(
         "Decoding {} audio at {} MHz to {} Hz on {threads} threads",
@@ -521,7 +556,6 @@ pub fn run(mut args: HifiDecodeArgs) -> Result<()> {
         f64::from(request.output_rate_hz),
     );
     let (block_tx, block_rx) = sync_channel::<[Vec<f32>; 2]>(4);
-    let channel_lists: Vec<Vec<usize>> = targets.iter().map(|target| target.channels.clone()).collect();
     let spec_ref = &spec;
     let reader_ref = &mut reader;
     let (written, rf_samples, offsets, lost) = std::thread::scope(|scope| -> Result<_> {
@@ -539,7 +573,7 @@ pub fn run(mut args: HifiDecodeArgs) -> Result<()> {
             Ok(true)
         };
         let mut open = true;
-        let rf_samples = demodulate_stream(reader_ref, spec_ref, threads, None, |block| {
+        let rf_samples = demodulate_stream(reader_ref, spec_ref, threads, None, &stop, |block| {
             blocks += 1;
             finisher.push(block);
             open = open && send(&mut finisher)?;
@@ -573,7 +607,15 @@ pub fn run(mut args: HifiDecodeArgs) -> Result<()> {
         let rf_samples = rf_samples?;
         Ok((written, rf_samples, finisher.carrier_offsets(), finisher.lost_shares()))
     })?;
-    let (sinks, peaks, frames) = written;
+    let (mut sinks, peaks, frames) = written;
+
+    // The monitor ends with the decode, before a normalizing pass.
+    if args.monitor {
+        match sinks.pop() {
+            Some(Sink::Audio(writer)) => writer.finish()?,
+            _ => unreachable!("the monitor is the last sink"),
+        }
+    }
 
     // Finish the files, raising the level first when normalizing.
     for (((target, sink), file), index) in targets.iter().zip(sinks).zip(finals).zip(0..) {
@@ -671,6 +713,7 @@ fn demodulate_stream(
     spec: &HifiSpec,
     threads: usize,
     max_blocks: Option<u64>,
+    stop: &AtomicBool,
     mut sink: impl FnMut(Demodulated) -> Result<()>,
 ) -> Result<Option<u64>> {
     // The reader stays a block ahead of the demodulators and no further: a
@@ -679,7 +722,7 @@ fn demodulate_stream(
     let job_rx = Arc::new(Mutex::new(job_rx));
     let (done_tx, done_rx) = sync_channel::<(u64, Demodulated)>(threads);
     std::thread::scope(|scope| {
-        let reading = scope.spawn(move || read_blocks(reader, spec, max_blocks, job_tx));
+        let reading = scope.spawn(move || read_blocks(reader, spec, max_blocks, stop, job_tx));
         for _ in 0..threads {
             let (job_rx, done_tx) = (Arc::clone(&job_rx), done_tx.clone());
             scope.spawn(move || loop {
@@ -714,12 +757,14 @@ fn demodulate_stream(
 }
 
 /// Cut the input into the overlapping spans the demodulators read, mirroring
-/// it about its start and its end. Returns the RF samples in the stream when
-/// its end was reached.
+/// it about its start and its end. The input read when `stop` is set is taken
+/// as the whole stream. Returns the RF samples in the stream when its end was
+/// reached.
 fn read_blocks(
     reader: &mut DecodeReader,
     spec: &HifiSpec,
     max_blocks: Option<u64>,
+    stop: &AtomicBool,
     jobs: SyncSender<Job>,
 ) -> Result<Option<u64>> {
     let block_samples = spec.block_samples() as u64;
@@ -733,6 +778,9 @@ fn read_blocks(
         }
         let (start, end) = spec.rf_span(block);
         let have = base + buffer.len() as i64;
+        if total.is_none() && stop.load(Ordering::Relaxed) {
+            total = Some(have);
+        }
         if total.is_none() && end > have {
             let want = (end - have) as usize;
             let filled = buffer.len();
