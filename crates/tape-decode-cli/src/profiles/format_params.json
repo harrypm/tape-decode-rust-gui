@@ -361,7 +361,8 @@
       "chroma_bpf_upper": 1200000.0,
       "fm_audio_channels": {
         "channel_0_freq": 1300000.0,
-        "channel_1_freq": 1700000.0
+        "channel_1_freq": 1700000.0,
+        "system": "vhs_hifi"
       }
     }
   },
@@ -374,7 +375,8 @@
       "chroma_bpf_upper": 1300000.0,
       "fm_audio_channels": {
         "channel_0_freq": 1400000.0,
-        "channel_1_freq": 1800000.0
+        "channel_1_freq": 1800000.0,
+        "system": "vhs_hifi"
       },
       "nonlinear": {
         "highpass_limit_l": -250000.0
@@ -793,7 +795,8 @@
       "chroma_bpf_upper": 1200000.0,
       "fm_audio_channels": {
         "channel_0_freq": 1300000.0,
-        "channel_1_freq": 1700000.0
+        "channel_1_freq": 1700000.0,
+        "system": "vhs_hifi"
       },
       "nonlinear": {
         "exp_scaling": 0.06,
@@ -851,7 +854,8 @@
       "chroma_bpf_upper": 1300000.0,
       "fm_audio_channels": {
         "channel_0_freq": 1400000.0,
-        "channel_1_freq": 1800000.0
+        "channel_1_freq": 1800000.0,
+        "system": "vhs_hifi"
       },
       "nonlinear": {
         "exp_scaling": 0.06,
@@ -961,7 +965,8 @@
       },
       "fm_audio_channels": {
         "channel_0_freq": 1500000.0,
-        "channel_1_freq": 1700000.0
+        "channel_1_freq": 1700000.0,
+        "system": "video8_afm"
       },
       "nonlinear": {
         "amp_lpf_freq": 700000.0,

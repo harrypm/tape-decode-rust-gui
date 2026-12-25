@@ -11,8 +11,8 @@ pub use decode::{
 };
 pub use request::{
     BoostBpf, BoostRampFilter, ClampAgc, ColorSystem, DecodeOptions, DecodeProfile, DecodeRequest,
-    DecoderParams, DeemphasisParams, FieldOrderAction, FmAudioChannels, Ire0Adjust, LineSystem,
-    LogisticParams, NonlinearParams, NotchFilter, RfPeaking, ShelfKind, SysParams, VideoBpf,
-    VideoEqBand, VideoEqParams, VideoLumaFilter, WowInterpolation,
+    DecoderParams, DeemphasisParams, FieldOrderAction, FmAudioChannels, FmAudioSystem, Ire0Adjust,
+    LineSystem, LogisticParams, NonlinearParams, NotchFilter, RfPeaking, ShelfKind, SysParams,
+    VideoBpf, VideoEqBand, VideoEqParams, VideoLumaFilter, WowInterpolation,
 };
 pub use spec::DecoderSpec;

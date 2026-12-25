@@ -269,6 +269,51 @@ pub struct FmAudioChannels {
     pub channel_2_freq: Option<f64>,
     #[serde(default)]
     pub channel_3_freq: Option<f64>,
+    /// Standard the audio on the carriers is recorded to, for the formats
+    /// whose FM audio can be decoded.
+    #[serde(default)]
+    pub system: Option<FmAudioSystem>,
+}
+
+/// Standard of the FM audio recorded by the video heads: its deviation,
+/// emphasis and noise reduction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FmAudioSystem {
+    /// VHS HiFi (IEC 60774-2): left and right carriers.
+    VhsHifi,
+    /// Video8 and Hi8 AFM (IEC 60843-1): a main carrier, and a sub carrier
+    /// holding the stereo difference.
+    Video8Afm,
+}
+
+impl FmAudioSystem {
+    /// Peak deviation of each carrier, in Hz.
+    pub fn deviations(self) -> [f64; 2] {
+        match self {
+            FmAudioSystem::VhsHifi => [150e3, 150e3],
+            FmAudioSystem::Video8Afm => [100e3, 50e3],
+        }
+    }
+
+    /// Distance, in Hz, from each carrier to the stop-band edges of the
+    /// band-pass that separates it.
+    pub fn band_half_widths(self) -> [f64; 2] {
+        match self {
+            FmAudioSystem::VhsHifi => [371_506.25, 371_506.25],
+            FmAudioSystem::Video8Afm => [240e3, 75e3],
+        }
+    }
+
+    /// Whether the carriers hold a left and a right channel, so that either
+    /// can stand in for the other where one is lost. A sum and a difference
+    /// cannot.
+    pub fn left_right_carriers(self) -> bool {
+        match self {
+            FmAudioSystem::VhsHifi => true,
+            FmAudioSystem::Video8Afm => false,
+        }
+    }
 }
 
 impl FmAudioChannels {
