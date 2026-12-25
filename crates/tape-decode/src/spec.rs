@@ -58,6 +58,36 @@ fn ire0_adjust_windows(sys_params: &SysParams, tbc_sample_rate: f64) -> Result<I
     })
 }
 
+/// The input's full scale in IRE at the nominal levels of a baseband
+/// capture, whose negative full scale is the sync tip.
+const BASEBAND_FULL_SCALE_IRE: f32 = 118.125;
+
+/// The affine map from a baseband capture's samples, normalized to -1 to 1,
+/// onto the demodulated signal's scale recentred on `ire0`.
+pub(crate) struct BasebandLevelling {
+    pub(crate) scale: f32,
+    pub(crate) offset: f32,
+}
+
+impl BasebandLevelling {
+    fn new(sys_params: &SysParams) -> Self {
+        let half_scale = BASEBAND_FULL_SCALE_IRE / 2.0;
+        Self {
+            scale: sys_params.hz_ire * half_scale,
+            offset: sys_params.hz_ire * (sys_params.vsync_ire + half_scale),
+        }
+    }
+}
+
+/// Gain of the line clamp's output mapping.
+#[derive(Clone, Copy)]
+pub(crate) struct ClampAgcGain {
+    /// Factor on the deviation per IRE the field is encoded with.
+    pub(crate) factor: f32,
+    /// Deviation per IRE in place of the one measured on the field.
+    pub(crate) fixed_hz_ire: Option<f32>,
+}
+
 fn store_real_filter(values: Vec<f64>) -> Vec<f32> {
     values.into_iter().map(|value| value as f32).collect()
 }
@@ -152,6 +182,9 @@ pub struct DecoderSpec {
     pub(crate) rf_export_raw_tbc: bool,
     pub(crate) rf_ire0_adjust: Ire0Adjust,
     pub(crate) ire0_adjust_windows: Ire0AdjustWindows,
+    /// Clamp every line of the picture to the blanking level, with this
+    /// gain; `None` leaves the lines as the TBC resampled them.
+    pub(crate) clamp_agc: Option<ClampAgcGain>,
     pub(crate) rf_relaxed_line0: bool,
     pub(crate) rf_detect_chroma_track_phase: bool,
     pub(crate) rf_enable_color_killer: bool,
@@ -175,7 +208,12 @@ pub struct DecoderSpec {
     // the phase multiplication.
     pub(crate) secam_under_filter: Option<Vec<Sos<f32>>>,
 
-    pub(crate) video_rf_filter: Vec<f32>,
+    /// The capture's samples levelled in place of the FM demodulation;
+    /// `None` for an FM profile.
+    pub(crate) baseband: Option<BasebandLevelling>,
+    /// Gain of the carrier's spectrum ahead of the demodulation; `None` for
+    /// a baseband profile.
+    pub(crate) video_rf_filter: Option<Vec<f32>>,
     pub(crate) video_notch_filter: Option<Vec<f32>>,
     pub(crate) video_env_post_filter: Vec<Sos<f32>>,
     pub(crate) video_rf_top_fft_gain: Option<Vec<f32>>,
@@ -231,6 +269,51 @@ impl DecoderSpec {
             sys_params.color_system
         };
         check_profile(sys_params, decoder_params, decode_options)?;
+        let baseband = decoder_params.baseband;
+        if baseband && !decoder_params.is_composite_color {
+            bail!("a baseband profile's colour is in its composite signal: is_composite_color must be set");
+        }
+        if baseband && (request.video_nldeemp_enabled || request.subdeemp) {
+            bail!("--nldeemp and --subdeemp undo an FM recording's emphasis, which a baseband (CVBS) profile has none of");
+        }
+        if !baseband && request.baseband_fixed_levels {
+            bail!("--no-auto-sync applies to baseband (CVBS) profiles only");
+        }
+        let clamp_agc = request
+            .clamp_agc
+            .map(|agc| -> Result<ClampAgcGain> {
+                if !baseband {
+                    bail!("--clamp-agc applies to baseband (CVBS) profiles only");
+                }
+                if !(agc.gain_factor.is_finite() && agc.gain_factor > 0.0) {
+                    bail!("--agc-gain-factor must be a positive factor");
+                }
+                let fixed_hz_ire = agc
+                    .sync_depth
+                    .map(|depth| {
+                        if !(depth > 0.0 && depth <= 1.0) {
+                            bail!("--agc-set-gain must be a fraction of the input's full scale, above 0 up to 1");
+                        }
+                        Ok(depth * BASEBAND_FULL_SCALE_IRE * sys_params.hz_ire
+                            / -sys_params.vsync_ire)
+                    })
+                    .transpose()?;
+                Ok(ClampAgcGain {
+                    factor: agc.gain_factor,
+                    fixed_hz_ire,
+                })
+            })
+            .transpose()?;
+        // A baseband capture's levels are whatever the capture device's gain
+        // and offset made them, so each field's own sync measures them.
+        let rf_ire0_adjust = if baseband && !request.baseband_fixed_levels {
+            Ire0Adjust {
+                backporch: true,
+                hsync: true,
+            }
+        } else {
+            request.rf_ire0_adjust
+        };
         // System M, 525-line NTSC-M and PAL-M alike, sets black up 7.5 IRE
         // above blanking; NTSC-J and the other standards keep it at 0 IRE.
         let black_ire = if sys_params.frame_lines == LineSystem::Line525 && !request.ntscj {
@@ -449,77 +532,83 @@ impl DecoderSpec {
         }
         let rf_y_comb = request.y_comb * sys_params.hz_ire;
 
-        // Filter for rf before demodulating.
-        // Only use bpf if video_bpf is defined - otherwise skip.
-        let y_fm = if let Some(dp_video_bpf) = &decoder_params.video_bpf {
-            let (b, a) = butter_ba(
-                "video_bpf",
-                dp_video_bpf.order,
-                &[dp_video_bpf.low, dp_video_bpf.high],
-                freq_hz,
-                FilterBandType::Bandpass,
-            )?;
-            Some(filtfft(&b, &a, blocklen, true))
-        } else {
+        // Filter for rf before demodulating; a baseband capture has no carrier
+        // to condition.
+        let video_rf_filter = if baseband {
             None
-        };
-        let y_fm_lowpass = sosfiltfft(
-            &butter_sos(
-                "video_lpf_extra",
-                decoder_params.video_lpf_extra_order,
-                &[decoder_params.video_lpf_extra],
-                freq_hz,
-                FilterBandType::Lowpass,
-            )?,
-            blocklen,
-        );
-        let y_fm_highpass = sosfiltfft(
-            &butter_sos(
-                "video_hpf_extra",
-                decoder_params.video_hpf_extra_order,
-                &[decoder_params.video_hpf_extra],
-                freq_hz,
-                FilterBandType::Highpass,
-            )?,
-            blocklen,
-        );
-        let y_fm_lowpass_abs = abs_complex(y_fm_lowpass);
-        let y_fm_highpass_abs = abs_complex(y_fm_highpass);
-        let mut video_rf_filter = if let Some(y_fm) = y_fm {
-            let y_fm_abs = abs_complex(y_fm);
-            multiply(&multiply(&y_fm_abs, &y_fm_lowpass_abs), &y_fm_highpass_abs)
         } else {
-            multiply(&y_fm_lowpass_abs, &y_fm_highpass_abs)
-        };
-
-        // Add optional rf peaking filter.
-        if let Some(dp_video_rf_peak) = &decoder_params.video_rf_peak {
-            let peaking_filter = peaking(
-                "video_rf_peak",
-                dp_video_rf_peak.freq,
-                dp_video_rf_peak.bandwidth,
-                dp_video_rf_peak.gain,
-                freq_hz,
-            )?;
-            let peaking_fft = filtfft(&peaking_filter.0, &peaking_filter.1, blocklen, true);
-            video_rf_filter = multiply(&video_rf_filter, &abs_complex(peaking_fft));
-        }
-
-        if fm_audio_notch > f64::EPSILON {
-            if let Some(fm_audio_channels) = &decoder_params.fm_audio_channels {
-                for (name, freq) in fm_audio_channels.carriers() {
-                    let notch = gen_fft_notch(name, freq, fm_audio_notch, freq_hz, blocklen)?;
-                    video_rf_filter = multiply(&video_rf_filter, &abs_complex(notch));
-                }
+            // Only use bpf if video_bpf is defined - otherwise skip.
+            let y_fm = if let Some(dp_video_bpf) = &decoder_params.video_bpf {
+                let (b, a) = butter_ba(
+                    "video_bpf",
+                    dp_video_bpf.order,
+                    &[dp_video_bpf.low, dp_video_bpf.high],
+                    freq_hz,
+                    FilterBandType::Bandpass,
+                )?;
+                Some(filtfft(&b, &a, blocklen, true))
             } else {
-                tracing::warn!("FM audio notch skipped: the format has no FM audio channels");
-            }
-        }
+                None
+            };
+            let y_fm_lowpass = sosfiltfft(
+                &butter_sos(
+                    "video_lpf_extra",
+                    decoder_params.video_lpf_extra_order,
+                    &[decoder_params.video_lpf_extra],
+                    freq_hz,
+                    FilterBandType::Lowpass,
+                )?,
+                blocklen,
+            );
+            let y_fm_highpass = sosfiltfft(
+                &butter_sos(
+                    "video_hpf_extra",
+                    decoder_params.video_hpf_extra_order,
+                    &[decoder_params.video_hpf_extra],
+                    freq_hz,
+                    FilterBandType::Highpass,
+                )?,
+                blocklen,
+            );
+            let y_fm_lowpass_abs = abs_complex(y_fm_lowpass);
+            let y_fm_highpass_abs = abs_complex(y_fm_highpass);
+            let mut video_rf_filter = if let Some(y_fm) = y_fm {
+                let y_fm_abs = abs_complex(y_fm);
+                multiply(&multiply(&y_fm_abs, &y_fm_lowpass_abs), &y_fm_highpass_abs)
+            } else {
+                multiply(&y_fm_lowpass_abs, &y_fm_highpass_abs)
+            };
 
-        if let Some(boost_ramp) = &decoder_params.boost_ramp {
-            let ramp = gen_ramp_filter(boost_ramp, freq_hz_half, blocklen);
-            video_rf_filter = multiply(&video_rf_filter, &ramp);
-        }
+            // Add optional rf peaking filter.
+            if let Some(dp_video_rf_peak) = &decoder_params.video_rf_peak {
+                let peaking_filter = peaking(
+                    "video_rf_peak",
+                    dp_video_rf_peak.freq,
+                    dp_video_rf_peak.bandwidth,
+                    dp_video_rf_peak.gain,
+                    freq_hz,
+                )?;
+                let peaking_fft = filtfft(&peaking_filter.0, &peaking_filter.1, blocklen, true);
+                video_rf_filter = multiply(&video_rf_filter, &abs_complex(peaking_fft));
+            }
+
+            if fm_audio_notch > f64::EPSILON {
+                if let Some(fm_audio_channels) = &decoder_params.fm_audio_channels {
+                    for (name, freq) in fm_audio_channels.carriers() {
+                        let notch = gen_fft_notch(name, freq, fm_audio_notch, freq_hz, blocklen)?;
+                        video_rf_filter = multiply(&video_rf_filter, &abs_complex(notch));
+                    }
+                } else {
+                    tracing::warn!("FM audio notch skipped: the format has no FM audio channels");
+                }
+            }
+
+            if let Some(boost_ramp) = &decoder_params.boost_ramp {
+                let ramp = gen_ramp_filter(boost_ramp, freq_hz_half, blocklen);
+                video_rf_filter = multiply(&video_rf_filter, &ramp);
+            }
+            Some(video_rf_filter)
+        };
 
         // The high-boost band extraction is zero-phase, so it reduces to the
         // real |H|^2 spectrum gain over the unique block bins, applied straight
@@ -889,8 +978,9 @@ impl DecoderSpec {
             chroma_output,
             rf_skip_hsync_refine: request.rf_skip_hsync_refine,
             rf_export_raw_tbc: request.rf_export_raw_tbc,
-            rf_ire0_adjust: request.rf_ire0_adjust,
+            rf_ire0_adjust,
             ire0_adjust_windows: ire0_adjust_windows(sys_params, tbc_sample_rate)?,
+            clamp_agc,
             rf_relaxed_line0: request.rf_relaxed_line0,
             rf_detect_chroma_track_phase: request.rf_detect_chroma_track_phase,
             rf_enable_color_killer: request.rf_enable_color_killer,
@@ -907,7 +997,8 @@ impl DecoderSpec {
             chroma_fft_filter,
             secam_under_filter: secam_under_filter.map(store_sos_filter),
 
-            video_rf_filter: store_real_filter(video_rf_filter),
+            baseband: baseband.then(|| BasebandLevelling::new(sys_params)),
+            video_rf_filter: video_rf_filter.map(store_real_filter),
             video_notch_filter: video_notch_filter.map(store_real_filter),
             video_env_post_filter: store_sos_filter(video_env_post_filter),
             video_rf_top_fft_gain,
@@ -933,7 +1024,8 @@ impl DecoderSpec {
             wow_level_adjust_smoothing,
             wow_interpolation_method: request.wow_interpolation_method,
             sinc_lut: SincLut::new(),
-            do_dod: request.do_dod,
+            // Dropouts are detected on the carrier's envelope.
+            do_dod: request.do_dod && !baseband,
             level_adjust: request.level_adjust,
             _private: (),
         })

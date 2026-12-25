@@ -19,7 +19,7 @@ use crate::profiles::{apply_params_file, deserialize_profile, flatten_profile, p
 use crate::reader::{open_source, DecodeReader, SampleFormat};
 use crate::writer::DecodeWriter;
 use tape_decode::{
-    DecodeProfile, DecodeRequest, DecoderSpec, DropOuts, FieldInfoEntry, FieldOrderAction,
+    ClampAgc, DecodeProfile, DecodeRequest, DecoderSpec, DropOuts, FieldInfoEntry, FieldOrderAction,
     Ire0Adjust, NotchFilter, WowInterpolation,
 };
 
@@ -193,9 +193,9 @@ struct DecodeArgs {
     /// Treat NTSC black level as 0 IRE instead of 7.5 IRE.
     #[arg(long)]
     ntscj: bool,
-    /// Fraction by which the metadata's black level is lowered and its white level raised: black16bIRE * (1 - x), white16bIRE * (1 + x).
-    #[arg(long, default_value_t = 0.1, allow_negative_numbers = true)]
-    level_adjust: f32,
+    /// Fraction by which the metadata's black level is lowered and its white level raised: black16bIRE * (1 - x), white16bIRE * (1 + x). Defaults to the profile's, 0.1 for tape and 0 for CVBS.
+    #[arg(long, allow_negative_numbers = true)]
+    level_adjust: Option<f32>,
     /// Adjust the video levels from each field's sync and blanking: backporch, hsync, or both separated by a comma.
     #[arg(
         long,
@@ -205,6 +205,18 @@ struct DecodeArgs {
         value_name = "MODE"
     )]
     ire0_adjust: Option<Vec<CliIre0AdjustMode>>,
+    /// Take a CVBS capture's levels as recorded, with the sync tip at negative full scale, instead of measuring them from each field's sync.
+    #[arg(long, conflicts_with = "clamp_agc")]
+    no_auto_sync: bool,
+    /// Clamp every line of a CVBS capture to the blanking level and set the gain from the sync pulses.
+    #[arg(long)]
+    clamp_agc: bool,
+    /// Factor on the gain --clamp-agc sets; above 1 lowers the white level.
+    #[arg(long, value_name = "FACTOR", default_value_t = 1.0, requires = "clamp_agc")]
+    agc_gain_factor: f32,
+    /// Fix the gain of --clamp-agc: the sync tip to blanking distance as a fraction of the input's full scale.
+    #[arg(long, value_name = "FRACTION", requires = "clamp_agc")]
+    agc_set_gain: Option<f32>,
     /// Override the profile's RF high-boost multiplier.
     #[arg(long)]
     high_boost: Option<f64>,
@@ -259,6 +271,9 @@ struct DecodeArgs {
     /// Disable the right-edge hsync zero-crossing refinement.
     #[arg(long)]
     disable_right_hsync: bool,
+    /// Use the right-edge hsync zero-crossing refinement on a profile that leaves it off (CVBS), which helps on tape sources.
+    #[arg(long, conflicts_with = "disable_right_hsync")]
+    right_hand_hsync: bool,
     /// Override fallback vsync recovery; omitting the value enables it.
     #[arg(long, num_args = 0..=1, default_missing_value = "true", require_equals = true)]
     fallback_vsync: Option<bool>,
@@ -454,6 +469,7 @@ fn run_decode(mut cli: DecodeArgs) -> Result<()> {
         cli.params_file.as_deref(),
     )?;
     let profile_system = system_name(&profile.sys_params);
+    let baseband = profile.decoder_params.baseband;
     // CVBS single-output formats: composite-colour formats (e.g. SMPTE Type C,
     // Quadruplex), and direct-composite SECAM (Type C / Quadruplex - the
     // demodulated composite carries the chroma block at the studio rest
@@ -489,7 +505,8 @@ fn run_decode(mut cli: DecodeArgs) -> Result<()> {
         subdeemp: cli.subdeemp,
         y_comb: cli.y_comb,
         cafc: cli.cafc.unwrap_or(profile.decode_options.cafc),
-        rf_disable_right_hsync: cli.disable_right_hsync,
+        rf_disable_right_hsync: cli.disable_right_hsync
+            || !(profile.decode_options.right_hsync || cli.right_hand_hsync),
         fallback_vsync: cli
             .fallback_vsync
             .unwrap_or(profile.decode_options.fallback_vsync),
@@ -506,6 +523,11 @@ fn run_decode(mut cli: DecodeArgs) -> Result<()> {
                 hsync: modes.contains(&CliIre0AdjustMode::Hsync),
             }
         },
+        baseband_fixed_levels: cli.no_auto_sync,
+        clamp_agc: cli.clamp_agc.then_some(ClampAgc {
+            gain_factor: cli.agc_gain_factor,
+            sync_depth: cli.agc_set_gain,
+        }),
         rf_detect_chroma_track_phase: cli.detect_chroma_track_phase,
         rf_enable_color_killer: cli.enable_color_killer,
         rf_disable_burst_hsync: cli.disable_burst_hsync || !profile.decode_options.burst_hsync,
@@ -522,7 +544,9 @@ fn run_decode(mut cli: DecodeArgs) -> Result<()> {
             .field_order_action
             .map(FieldOrderAction::from)
             .unwrap_or(profile.decode_options.field_order_action),
-        level_adjust: cli.level_adjust,
+        level_adjust: cli
+            .level_adjust
+            .unwrap_or(profile.decode_options.level_adjust),
         do_dod: !cli.no_dod,
         decode_profile: profile,
         ntscj: cli.ntscj,
@@ -634,6 +658,7 @@ fn run_decode(mut cli: DecodeArgs) -> Result<()> {
     let metadata_context = MetadataContext::new(
         cli.profile.as_deref(),
         profile_system,
+        baseband,
         rf_source_sample_rate_hz,
     );
     let mut writer = DecodeWriter::new(luma_out, chroma_out, metadata_out, metadata_context)?;

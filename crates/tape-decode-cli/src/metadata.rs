@@ -118,11 +118,14 @@ impl MetadataContext {
     /// Build the metadata context from the selected profile name, the
     /// profile's system and the RF source sample rate. A named profile gives
     /// its system and format; a `--profile-file` (no name) takes
-    /// `profile_system` and the "custom" format. `rf_source_sample_rate_hz` is
+    /// `profile_system` and the "custom" format. The medium is the tape of an
+    /// FM recording or, for a `baseband` profile, the composite video signal
+    /// itself. `rf_source_sample_rate_hz` is
     /// the input RF capture rate in Hz (e.g. 40 MHz -> 40_000_000.0).
     pub(crate) fn new(
         name: Option<&str>,
         profile_system: &str,
+        baseband: bool,
         rf_source_sample_rate_hz: f64,
     ) -> Self {
         let (system, format) = match name {
@@ -130,7 +133,7 @@ impl MetadataContext {
             _ => (profile_system, "custom"),
         };
         Self {
-            medium: "TAPE".to_string(),
+            medium: if baseband { "CVBS" } else { "TAPE" }.to_string(),
             format: format.to_string(),
             system: system.to_string(),
             // Injected at build time by crates/tape-decode-cli/build.rs.
@@ -220,7 +223,7 @@ mod tests {
     #[test]
     fn metadata_to_tbc_writes_context_flags() {
         let dm = dummy_decoder_metadata();
-        let ctx = MetadataContext::new(Some("SECAM_VHS_LP"), "SECAM", 40.0 * 1000_000.0);
+        let ctx = MetadataContext::new(Some("SECAM_VHS_LP"), "SECAM", false, 40.0 * 1000_000.0);
         let tbc = metadata_to_tbc(&dm, 42, &ctx);
         assert_eq!(tbc.video_parameters.system, "SECAM");
         assert_eq!(tbc.video_parameters.tape_format, "VHS");
@@ -230,7 +233,7 @@ mod tests {
 
     #[test]
     fn metadata_context_custom_profile_file() {
-        let ctx = MetadataContext::new(None, "NTSC", 40.0 * 1000_000.0);
+        let ctx = MetadataContext::new(None, "NTSC", false, 40.0 * 1000_000.0);
         assert_eq!(ctx.system, "NTSC");
         assert_eq!(ctx.format, "custom");
         assert_eq!(ctx.medium, "TAPE");
@@ -239,7 +242,7 @@ mod tests {
     #[test]
     fn metadata_to_tbc_serializes_camel_case_with_git() {
         let dm = dummy_decoder_metadata();
-        let ctx = MetadataContext::new(Some("405_BETAMAX"), "405", 40.0 * 1000_000.0);
+        let ctx = MetadataContext::new(Some("405_BETAMAX"), "405", false, 40.0 * 1000_000.0);
         let tbc = metadata_to_tbc(&dm, 1, &ctx);
         let json = serde_json::to_string(&tbc).expect("serialize");
         // camelCase JSON keys carry the profile-derived flags.
@@ -260,7 +263,7 @@ mod tests {
     fn metadata_to_tbc_writes_rf_source_sample_rate_in_hz() {
         let dm = dummy_decoder_metadata();
         // A 40 MHz RF capture is recorded in Hz, matching videoParameters.sampleRate's unit.
-        let ctx = MetadataContext::new(Some("PAL_VHS"), "PAL", 40.0 * 1000_000.0);
+        let ctx = MetadataContext::new(Some("PAL_VHS"), "PAL", false, 40.0 * 1000_000.0);
         let tbc = metadata_to_tbc(&dm, 1, &ctx);
         assert_eq!(tbc.video_parameters.rf_source_sample_rate, 40_000_000.0);
         let json = serde_json::to_string(&tbc).expect("serialize");

@@ -34,6 +34,12 @@ pub struct DecodeOptions {
     /// do not match the machine that recorded the tape (e.g. Quadruplex
     /// highband against the inherited Type C geometry).
     pub ire0_adjust: bool,
+    /// Fraction by which the metadata's black level is lowered and its
+    /// white level raised, the headroom a tape's levels need.
+    pub level_adjust: f32,
+    /// Refine each line start from the rising edge of its sync pulse as
+    /// well as the falling one.
+    pub right_hsync: bool,
     pub use_fsc_notch_filter: bool,
 }
 
@@ -47,6 +53,8 @@ impl Default for DecodeOptions {
             field_order_action: FieldOrderAction::Detect,
             fm_audio_notch: 0.0,
             ire0_adjust: false,
+            level_adjust: 0.1,
+            right_hsync: true,
             use_fsc_notch_filter: false,
         }
     }
@@ -78,6 +86,16 @@ pub struct Ire0Adjust {
     pub backporch: bool,
     /// Scale hz_ire from the distance between the sync tip and ire0.
     pub hsync: bool,
+}
+
+/// Gain of the line clamp's output mapping.
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct ClampAgc {
+    /// Factor on the gain's IRE scale: above 1 lowers the white level.
+    pub gain_factor: f32,
+    /// Sync tip to blanking distance as a fraction of the input's full
+    /// scale, in place of the one measured on each field.
+    pub sync_depth: Option<f32>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -164,6 +182,10 @@ pub struct SysParams {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DecoderParams {
+    /// The capture is the composite video signal itself (CVBS) rather than
+    /// an FM carrier: its samples are levelled in place of demodulated.
+    #[serde(default)]
+    pub baseband: bool,
     pub video_bpf: Option<VideoBpf>,
     pub video_lpf_freq: f64,
     pub video_lpf_order: usize,
@@ -373,6 +395,12 @@ pub struct DecodeRequest {
     pub rf_skip_hsync_refine: bool,
     pub rf_export_raw_tbc: bool,
     pub rf_ire0_adjust: Ire0Adjust,
+    /// Take a baseband capture's levels as recorded, at the profile's
+    /// nominal ones, instead of measuring them on each field's sync.
+    pub baseband_fixed_levels: bool,
+    /// Clamp every line of a baseband capture to the blanking level and set
+    /// the gain from the sync pulses.
+    pub clamp_agc: Option<ClampAgc>,
     pub rf_detect_chroma_track_phase: bool,
     pub rf_enable_color_killer: bool,
     pub rf_disable_burst_hsync: bool,

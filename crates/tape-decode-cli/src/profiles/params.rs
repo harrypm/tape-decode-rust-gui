@@ -104,6 +104,7 @@ const RF_LEAVES: &[Leaf] = &[
     Leaf { name: "chroma_offset", path: &["chroma_offset"] },
     Leaf { name: "chroma_deemphasis_enabled", path: &["chroma_deemphasis_enabled"] },
     Leaf { name: "is_composite_color", path: &["is_composite_color"] },
+    Leaf { name: "baseband", path: &["baseband"] },
 ];
 
 const RF_GROUPS: &[OptionalGroup] = &[

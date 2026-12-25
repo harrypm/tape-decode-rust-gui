@@ -1,4 +1,5 @@
 use super::*;
+use crate::spec::BasebandLevelling;
 
 fn unwrap_hilbert(input: &[Complex32], freq: f64, offset: f32) -> Vec<f32> {
     // `unwrap_angles` computes each phase derivative in f32, so the result is an
@@ -241,8 +242,33 @@ fn ediff1d_complex_to_begin_zero(values: &[Complex32]) -> Vec<Complex32> {
     out
 }
 
-pub(crate) fn decode_video_block(rawdata: &[f32], spec: &DecoderSpec, out: &mut VideoChannels) {
-    assert_eq!(rawdata.len(), BLOCKSIZE, "a block is decoded whole");
+/// A baseband block on the demodulated signal's scale, recentred on
+/// `sys_ire0` like the FM demodulation's.
+fn level_baseband_block(
+    rawdata: &[f32],
+    spec: &DecoderSpec,
+    levelling: &BasebandLevelling,
+) -> Vec<f32> {
+    let levelled = rawdata
+        .iter()
+        .map(|&sample| sample.mul_add(levelling.scale, levelling.offset))
+        .collect();
+    let Some(notch) = &spec.video_notch_filter else {
+        return levelled;
+    };
+    let mut spectrum = rfft_owned_f32(levelled, spec.fft_block_r2c_f32.as_ref());
+    let half_bins = spectrum.len();
+    multiply_spectrum_real(&mut spectrum, &notch[..half_bins]);
+    irfft_owned_f32(spectrum, None, spec.fft_block_c2r_f32.as_ref())
+}
+
+/// FM demodulation of an RF block, recentred on `sys_ire0`, with the
+/// carrier's smoothed envelope.
+fn demodulate_fm_block(
+    rawdata: &[f32],
+    spec: &DecoderSpec,
+    out: &mut VideoChannels,
+) -> (Vec<f32>, Vec<f32>) {
     // The whole RF conditioning chain works on the unique half spectrum; the
     // full (Hermitian) spectrum is only spelled out where the analytic signal
     // needs its one-sided complex inverse.
@@ -267,7 +293,11 @@ pub(crate) fn decode_video_block(rawdata: &[f32], spec: &DecoderSpec, out: &mut 
     if let Some(video_notch_f) = &spec.video_notch_filter {
         multiply_spectrum_real(&mut indata_fft, &video_notch_f[..half_bins]);
     }
-    multiply_spectrum_real(&mut indata_fft, &spec.video_rf_filter[..half_bins]);
+    let video_rf_filter = spec
+        .video_rf_filter
+        .as_ref()
+        .expect("an FM profile has its RF filter");
+    multiply_spectrum_real(&mut indata_fft, &video_rf_filter[..half_bins]);
 
     // Analytic signal (zeroed negative frequencies).
     let hilbert_spectrum = analytic_spectrum(&indata_fft, BLOCKSIZE);
@@ -340,6 +370,19 @@ pub(crate) fn decode_video_block(rawdata: &[f32], spec: &DecoderSpec, out: &mut 
         let demod_b = unwrap_hilbert(&hilbert_diffed, spec.freq_hz(), spec.sys_ire0);
         replace_spikes(&mut demod, &demod_b, diff_demod_check_value, 8, 30);
     }
+
+    (demod, env)
+}
+
+pub(crate) fn decode_video_block(rawdata: &[f32], spec: &DecoderSpec, out: &mut VideoChannels) {
+    assert_eq!(rawdata.len(), BLOCKSIZE, "a block is decoded whole");
+    let (mut demod, env) = match &spec.baseband {
+        Some(levelling) => (level_baseband_block(rawdata, spec, levelling), None),
+        None => {
+            let (demod, env) = demodulate_fm_block(rawdata, spec, out);
+            (demod, Some(env))
+        }
+    };
 
     // The video-EQ and chroma-trap stages are only active for a few formats.
     // The EQ (sharpness) adds back a zero-phase highpass of the demod, which is
@@ -414,7 +457,6 @@ pub(crate) fn decode_video_block(rawdata: &[f32], spec: &DecoderSpec, out: &mut 
     // fused loop of per-sample pushes with their capacity checks.
     let demod_slice = slice_vec(&output_video, BLOCKCUT, BLOCKCUT_END, "demod");
     let demod_05_slice = slice_vec(&out_video05, BLOCKCUT, BLOCKCUT_END, "demod_05");
-    let envelope_slice = slice_vec(&env, BLOCKCUT, BLOCKCUT_END, "envelope");
     // The luma channels carry the recentered demod; restore the absolute-Hz
     // pedestal here, as they leave the block, so the rest of the pipeline
     // (levels, scaling, output) is unchanged. The envelope is amplitude data and
@@ -423,5 +465,8 @@ pub(crate) fn decode_video_block(rawdata: &[f32], spec: &DecoderSpec, out: &mut 
     out.demod.extend(demod_slice.iter().map(|&v| v + ire0_f32));
     out.demod_05
         .extend(demod_05_slice.iter().map(|&v| v + ire0_f32));
-    out.envelope.extend_from_slice(envelope_slice);
+    if let Some(env) = &env {
+        out.envelope
+            .extend_from_slice(slice_vec(env, BLOCKCUT, BLOCKCUT_END, "envelope"));
+    }
 }

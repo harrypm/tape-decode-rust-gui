@@ -85,6 +85,36 @@
       "video_lpf_freq": 3000000.0
     }
   },
+  "CVBS": {
+    "decode_options": {
+      "level_adjust": 0.0,
+      "right_hsync": false
+    },
+    "decoder_params": {
+      "baseband": true,
+      "is_composite_color": true,
+      "chroma_audio_notch_freq": 0.0,
+      "chroma_bpf_lower": 60000.0,
+      "chroma_bpf_order": 4,
+      "chroma_bpf_upper": 1500000.0,
+      "chroma_offset": 0.0,
+      "nonlinear": {
+        "amp_lpf_freq": 700000.0,
+        "bandpass_order": 1,
+        "exp_scaling": 0.25,
+        "highpass_freq": 1000000.0,
+        "highpass_limit_h": 5000.0,
+        "highpass_limit_l": -20000.0,
+        "use_sub_deemphasis": false
+      },
+      "video_hpf_extra": 0.0,
+      "video_hpf_extra_order": 1,
+      "video_lpf_extra": 0.0,
+      "video_lpf_extra_order": 1,
+      "video_lpf_order": 10,
+      "video_lpf_supergauss": true
+    }
+  },
   "EIAJ": {
     "decode_options": {
       "fallback_vsync": true

@@ -85,6 +85,18 @@
       "base": "MESECAM"
     }
   },
+  "MPAL_CVBS": {
+    "format": {
+      "base": "CVBS",
+      "decoder_params": {
+        "color_under_carrier": 3575611.888111,
+        "video_lpf_freq": 12000000.0
+      }
+    },
+    "sys_params": {
+      "base": "MPAL"
+    }
+  },
   "MPAL_VHS": {
     "format": {
       "base": "VHS_525",
@@ -240,6 +252,18 @@
       "burst_abs_ref": 4000.0,
       "hz_ire": 10000.0,
       "ire0": 4200000.0
+    }
+  },
+  "NTSC_CVBS": {
+    "format": {
+      "base": "CVBS",
+      "decoder_params": {
+        "color_under_carrier": 3579545.4545454546,
+        "video_lpf_freq": 12000000.0
+      }
+    },
+    "sys_params": {
+      "base": "NTSC"
     }
   },
   "NTSC_HI8": {
@@ -558,6 +582,18 @@
       "hz_ire": 9800.0,
       "ire0": 4220000.0,
       "nonlinear_deviation": 1400000.0
+    }
+  },
+  "PAL_CVBS": {
+    "format": {
+      "base": "CVBS",
+      "decoder_params": {
+        "color_under_carrier": 4433618.75,
+        "video_lpf_freq": 14000000.0
+      }
+    },
+    "sys_params": {
+      "base": "PAL"
     }
   },
   "PAL_EIAJ": {
@@ -944,6 +980,18 @@
       "burst_abs_ref": 9200.0,
       "hz_ire": 8400.0,
       "ire0": 4560000.0
+    }
+  },
+  "SECAM_CVBS": {
+    "format": {
+      "base": "CVBS",
+      "decoder_params": {
+        "color_under_carrier": 4433618.75,
+        "video_lpf_freq": 14000000.0
+      }
+    },
+    "sys_params": {
+      "base": "SECAM"
     }
   },
   "SECAM_QUADRUPLEX": {

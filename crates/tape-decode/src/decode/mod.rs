@@ -501,6 +501,71 @@ fn picture_line_level(picture_luma: &[f32], outlinelen: usize, window: &Range<us
     mean_slice(&levels[levels.len() / 3..(levels.len() * 2) / 3]) as f32
 }
 
+/// Clamps every line of a picture of `outlinelen` samples per line to the
+/// field's blanking level, taking a hum or the sag of an AC coupling out of
+/// it. A line's level is the median of its back porch, smoothed over five
+/// lines; the level subtracted runs linearly from one line's back porch to
+/// the next's. The lines whose back porch lies in a vertical sync pulse
+/// take the level of the nearest line that has one.
+fn clamp_lines(
+    picture_luma: &mut [f32],
+    outlinelen: usize,
+    sync_tip: &Range<usize>,
+    back_porch: &Range<usize>,
+) {
+    let blank_level = picture_line_level(picture_luma, outlinelen, back_porch);
+    let sync_level = picture_line_level(picture_luma, outlinelen, sync_tip);
+    if !(sync_level < blank_level) {
+        tracing::warn!(
+            blank_level,
+            sync_level,
+            "no sync pulses below the blanking level, leaving the field unclamped"
+        );
+        return;
+    }
+    let porch_floor = (blank_level + sync_level) / 2.0;
+    let mut levels: Vec<Option<f32>> = picture_luma
+        .chunks_exact(outlinelen)
+        .map(|line| median_from_values(&mut line[back_porch.clone()].to_vec()))
+        .map(|level| (level > porch_floor).then_some(level))
+        .collect();
+    let mut nearest = None;
+    for level in levels.iter_mut() {
+        *level = level.or(nearest);
+        nearest = *level;
+    }
+    for level in levels.iter_mut().rev() {
+        *level = level.or(nearest);
+        nearest = *level;
+    }
+    let levels: Vec<f32> = levels
+        .into_iter()
+        .map(|level| level.unwrap_or(blank_level))
+        .collect();
+    let lines = levels.len();
+    let offsets: Vec<f32> = (0..lines)
+        .map(|line| {
+            let window = line.saturating_sub(2)..(line + 3).min(lines);
+            median_from_values(&mut levels[window].to_vec()) - blank_level
+        })
+        .collect();
+
+    // Each line's offset holds at the middle of its back porch.
+    let anchor = (back_porch.start + back_porch.end) / 2;
+    for sample in &mut picture_luma[..anchor] {
+        *sample -= offsets[0];
+    }
+    for (line, &from) in offsets.iter().enumerate() {
+        let to = offsets[(line + 1).min(lines - 1)];
+        let step = (to - from) / outlinelen as f32;
+        let start = line * outlinelen + anchor;
+        let end = (start + outlinelen).min(picture_luma.len());
+        for (index, sample) in picture_luma[start..end].iter_mut().enumerate() {
+            *sample -= step.mul_add(index as f32, from);
+        }
+    }
+}
+
 fn demod_slice_bounds(len: usize, start: i64, end: i64) -> Option<(usize, usize)> {
     let len = len as i64;
     let start = start.clamp(0, len) as usize;
@@ -1396,6 +1461,14 @@ impl Decoder {
                             let adjust = self.spec.rf_ire0_adjust;
                             if luma.len() == field_obj.outlinecount * field_obj.outlinelen {
                                 let windows = &self.spec.ire0_adjust_windows;
+                                if self.spec.clamp_agc.is_some() {
+                                    clamp_lines(
+                                        &mut luma,
+                                        field_obj.outlinelen,
+                                        &windows.sync_tip,
+                                        &windows.back_porch,
+                                    );
+                                }
                                 if adjust.backporch {
                                     ire0 = picture_line_level(
                                         &luma,
@@ -1425,6 +1498,9 @@ impl Decoder {
                                         hz_ire = field_obj.levels.hz_ire;
                                     }
                                 }
+                            }
+                            if let Some(gain) = self.spec.clamp_agc {
+                                hz_ire = gain.fixed_hz_ire.unwrap_or(hz_ire) * gain.factor;
                             }
                             picture_luma = Some(LumaOutput::Encoded(hz_to_output_array(
                                 &self.spec,
