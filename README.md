@@ -2,7 +2,7 @@
 
 A FM RF --> 4fsc .tbc (CVBS/S-Video) decoder for analog videotape tape formats, written in Rust. Ported from the [vhs-decode](https://github.com/oyvindln/vhs-decode) project, with a cut off at commit [6cfd37b5](https://github.com/oyvindln/vhs-decode/commit/6cfd37b5b910a17b4cc89f88cbb117a0560a4d70).
 
-It also decodes the FM audio of VHS HiFi, Video8 and Hi8 captures to FLAC or WAV (`tape-decode hifi-decode`), ported from vhs-decode's HiFi-Decode at commit [15e480ac](https://github.com/oyvindln/vhs-decode/commit/15e480ac).
+It also decodes the FM audio of VHS HiFi, Video8, Hi8 and NTSC Betamax HiFi captures to FLAC or WAV (`tape-decode hifi-decode`), ported from vhs-decode's HiFi-Decode at commit [15e480ac](https://github.com/oyvindln/vhs-decode/commit/15e480ac); Betamax HiFi follows the decoder of [MISRC GUI](https://github.com/harrypm/MISRC-GUI) at commit edd17064.
 
 Workflow Example
 
@@ -65,7 +65,7 @@ Usage: tape-decode <COMMAND>
 
 Commands:
   decode         Decode an RF capture
-  hifi-decode    Decode the FM audio (VHS HiFi, Video8 and Hi8 AFM) of an RF capture to an audio file
+  hifi-decode    Decode the FM audio (VHS HiFi, Video8 and Hi8 AFM, Betamax HiFi) of an RF capture to an audio file
   write-profile  Flatten a named profile and write it to a JSON file
   list-profiles  List the names of all embedded profiles
   compare        Compare two decode outputs
@@ -325,7 +325,7 @@ Options:
 `hifi-decode` (`tape-decode hifi-decode --help`):
 
 ```text
-Decode the FM audio (VHS HiFi, Video8 and Hi8 AFM) of an RF capture to an audio file
+Decode the FM audio (VHS HiFi, Video8 and Hi8 AFM, Betamax HiFi) of an RF capture to an audio file
 
 Usage: tape-decode hifi-decode [OPTIONS] <--profile <PROFILE>|--profile-file <PROFILE_FILE>> <INFILE> <OUTFILE>
 
@@ -372,7 +372,7 @@ Options:
           Number of demodulating threads; defaults to the number of CPUs
 
       --audio-mode <AUDIO_MODE>
-          What the output channels carry. Defaults to the format's own: stereo for VHS, mid-side for Video8 and Hi8
+          What the output channels carry. Defaults to the format's own: stereo for VHS and Betamax, mid-side for Video8 and Hi8. The carriers are mixed after their noise reduction is undone
 
           Possible values:
           - stereo:             The two carriers as left and right
@@ -384,7 +384,7 @@ Options:
           - sum:                The mix of both carriers on both channels
 
       --audio-rate <AUDIO_RATE>
-          Output sample rate in Hz
+          Output sample rate in Hz. Betamax HiFi decodes at 48000 Hz only
 
           [default: 48000]
 
@@ -397,16 +397,16 @@ Options:
           Raise the finished audio so its peak sits at full scale. The audio is kept in a temporary file beside the output until the peak is known
 
       --bias-guess
-          Measure the carrier frequencies over the capture's first ten seconds and decode around them. Needs an input that can be read twice
+          Measure the carrier frequencies over the capture's first ten seconds and decode around them. Needs an input that can be read twice. Not for Betamax HiFi
 
       --auto-fine-tune
-          Centre each half second's carrier filters on the carriers measured in it
+          Centre each half second's carrier filters on the carriers measured in it. Not for Betamax HiFi
 
       --left-carrier <FREQUENCY>
-          Centre frequency of the first carrier in MHz, replacing the profile's
+          Centre frequency of the first carrier in MHz, replacing the profile's. Not for Betamax HiFi, which has four
 
       --right-carrier <FREQUENCY>
-          Centre frequency of the second carrier in MHz, replacing the profile's
+          Centre frequency of the second carrier in MHz, replacing the profile's. Not for Betamax HiFi
 
       --left-deviation <FREQUENCY>
           Peak deviation of the first carrier in MHz, replacing the format's
@@ -421,7 +421,7 @@ Options:
           What to do where a carrier is lost
 
           Possible values:
-          - full: Fill a VHS dropout from the other channel, or mute it where both are lost. Video8 and Hi8 dropouts are muted: a lost difference carrier leaves mono
+          - full: Fill a VHS or Betamax dropout from the other channel, or mute it where both are lost. Video8 and Hi8 dropouts are muted: a lost difference carrier leaves mono
           - mute: Always mute dropouts
           - off:  Leave dropouts as they are
 
@@ -433,10 +433,10 @@ Options:
           [default: 0]
 
       --no-expander
-          Leave the audio compressed: skip the noise reduction's expander
+          Leave the audio compressed: skip the noise reduction's expander. Betamax HiFi's expander and de-emphasis are fixed: the options that tune them do not apply to it
 
       --expander-gain <DB>
-          Gain after expansion in dB. Defaults to the format's: 30 for VHS, 6 for Video8 and Hi8
+          Gain after expansion in dB. Defaults to the format's: 30 for VHS, 0 for Video8 and Hi8
 
       --expander-ratio <RATIO>
           Expansion ratio. Defaults to 2
@@ -579,7 +579,7 @@ The launcher defaults to guided `tape-decode decode` command creation, builds a 
 - **Threads** defaults to the number of physical CPU cores, counting each hyper-threaded core once: on an 18-core / 36-thread i9-7980XE decoding PAL Hi8 for 75 s, 18 threads wrote about 5 % more output than 29 or 36 threads did.
 - Stock decode options: **IRE0 adjust** = Back porch + H-sync (`--ire0-adjust backporch,hsync`), **FM audio notch Q** = Profile default (no flag: Q 1 for Video8, Hi8 and NTSC Betamax Hi-Fi, off for the rest), **Detect chroma track phase** on, **sub-deemphasis** on.
 - **Composite Video (CVBS)** profiles decode a capture of the composite video signal itself. The form then shows the CVBS options, all off by default, in the places of the FM recording ones above: **Clamp + AGC** (`--clamp-agc`) with its **AGC gain factor** (`--agc-gain-factor`), **Fixed levels** (`--no-auto-sync`) and **Right-hand hsync** (`--right-hand-hsync`). See [Usage → Examples](#examples).
-- **Tool → tape-decode hifi-decode (guided)** decodes the capture's FM audio (VHS and S-VHS HiFi, Video8 and Hi8) instead of its video. It uses the same input, profile, params JSON, frequency, input format and thread fields, and writes `<output base>_audio.flac`, or `.wav`. Its options take the places of the video decode's options in the form: audio mode, sample rate and file format, what to do with dropouts, spectral noise reduction, gain, normalize, measure carriers (`--bias-guess`), auto fine tune, head-switch interpolation, expander and de-emphasis. The remaining `hifi-decode` options (carrier frequencies, expander and de-emphasis time constants) go in **Extra arguments**. See [Usage → Examples](#examples).
+- **Tool → tape-decode hifi-decode (guided)** decodes the capture's FM audio (VHS and S-VHS HiFi, Video8, Hi8 and Betamax HiFi) instead of its video. It uses the same input, profile, params JSON, frequency, input format and thread fields, and writes `<output base>_audio.flac`, or `.wav`. Its options take the places of the video decode's options in the form: audio mode, sample rate and file format, what to do with dropouts, spectral noise reduction, gain, normalize, measure carriers (`--bias-guess`), auto fine tune, head-switch interpolation, expander and de-emphasis. The remaining `hifi-decode` options (carrier frequencies, expander and de-emphasis time constants) go in **Extra arguments**. See [Usage → Examples](#examples).
 - **File** menu: open input, choose output, open params JSON, launch tbc-analyse, quit. **Update** menu: version, check for updates, check at startup, open the releases page.
 
 ### Run from source
@@ -739,9 +739,9 @@ tape-decode decode \
 - The luma band is limited to the video bandwidth before the 4fsc resample (`video_lpf_freq`: 12 MHz for 525-line, 14 MHz for 625-line, half of which is the -6 dB point), which keeps noise above the output's Nyquist frequency from folding into the picture.
 - `--nldeemp` and `--subdeemp` are refused. `MPAL_CVBS` has been tested on hacktv-generated PAL-M only, not yet on a hardware capture.
 
-**FM audio (VHS HiFi, Video8 and Hi8)**
+**FM audio (VHS HiFi, Video8, Hi8 and Betamax HiFi)**
 
-`hifi-decode` decodes the FM audio the video heads recorded, the port of vhs-decode's `hifi-decode`: VHS and S-VHS HiFi, and Video8 and Hi8 AFM (Betamax HiFi is not decoded). It takes the profiles, input formats and `--frequency` of `decode`, from a capture of the HiFi RF alone or of the video and HiFi RF together; the profile gives the carrier frequencies and the format its deviation, emphasis and noise reduction.
+`hifi-decode` decodes the FM audio the video heads recorded: VHS and S-VHS HiFi and Video8 and Hi8 AFM, the port of vhs-decode's `hifi-decode`, and NTSC Betamax HiFi, after the decoder of MISRC GUI. It takes the profiles, input formats and `--frequency` of `decode`, from a capture of the HiFi RF alone or of the video and HiFi RF together; the profile gives the carrier frequencies and the format its deviation, emphasis and noise reduction.
 
 ```bash
 tape-decode hifi-decode \
@@ -753,11 +753,12 @@ tape-decode hifi-decode \
 ```
 
 - The output is 24-bit FLAC, or 16-bit WAV when its name ends in `.wav`, at 48 kHz unless `--audio-rate` sets another rate. It starts at the capture's first sample and runs for the capture's length, with no padding at either end.
-- `--audio-mode` is `stereo` for VHS, whose carriers are left and right, and `mid-side` for Video8 and Hi8, whose carriers are the sum and the difference of left and right. `left`, `right` and `sum` give mono from one carrier or both; `dual-mono` and `dual-mono-mid-side` write two mono files, `_channel_1` and `_channel_2`.
+- `--audio-mode` is `stereo` for VHS and Betamax, whose carriers are left and right, and `mid-side` for Video8 and Hi8, whose carriers are the sum and the difference of left and right. The noise reduction of each carrier is undone before the carriers are mixed: the recorder compressed each on its own. `left`, `right` and `sum` give mono from one carrier or both; `dual-mono` and `dual-mono-mid-side` write two mono files, `_channel_1` and `_channel_2`.
 - Head-switch interpolation, dropout compensation, de-emphasis and the noise reduction's expander are on; `--no-head-switch-interpolation`, `--dropout-compensation off`, `--no-deemphasis` and `--no-expander` turn each off. `--spectral-nr 0.5` adds broadband spectral noise reduction, which is off by default.
-- Where a carrier is lost, VHS audio is filled from the other channel and muted where both are lost. Video8 and Hi8 audio is muted there: a mono Video8 recording has no difference carrier, and comes out as mono on both channels.
+- Where a carrier is lost, VHS and Betamax audio is filled from the other channel and muted where both are lost. Video8 and Hi8 audio is muted there: a mono Video8 recording has no difference carrier, and comes out as mono on both channels.
 - The decode ends with a report: the peak level, each carrier's distance from its nominal frequency, the share of the capture with dropouts, and any carrier missing from half the capture or more (`No second carrier in 100.0 % of the capture`). A capture that decodes to silence has no FM audio carrier, or the profile or the sample rate is wrong.
 - For a deck or a recording off the nominal carriers, `--bias-guess` measures them over the first ten seconds and decodes around those, and `--auto-fine-tune` centres the filters on the carriers of every half second (about twice the decoding time). `--left-carrier` and `--right-carrier` set them by hand.
+- Betamax HiFi (`--profile NTSC_BETAMAX_HIFI`, for a SuperBeta HiFi tape too: its audio carriers are the same) has four carriers. Each head records left and right on a pair of its own, and each field is decoded from the carriers of the head on the tape. It decodes at 48 kHz only; its expander and de-emphasis are fixed, so of their options only `--no-expander` and `--no-deemphasis` apply; and `--bias-guess`, `--auto-fine-tune`, `--left-carrier` and `--right-carrier` are refused. PAL Betamax HiFi, which records its audio with heads of its own, is not decoded.
 - `--normalize` raises the finished audio to full scale; `--gain` is a plain factor on the level.
 - `-` reads the capture from standard input (not with `--bias-guess`, which reads it twice) and `-` as the output writes WAV to standard output.
 - The carrier filters lean on fused multiply-add: an x86-64-v3 or v4 build, which the launcher's Auto picks where the CPU has them, or a `target-cpu=native` build as above, runs many times faster than the x86-64 baseline build. The output is the same from all of them.

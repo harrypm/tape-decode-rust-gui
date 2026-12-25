@@ -147,7 +147,9 @@ which keeps the form's minimum width at the video form's.
 - `decode_runtime.flattened_fm_audio_system` reads the profile's
   `fm_audio_channels.system` from the flattened profile the composite check
   already fetches. A profile without FM audio that `hifi-decode` decodes is
-  refused when launching, not in the preview.
+  refused when launching, not in the preview. So is a `beta_hifi` profile
+  with an audio rate other than 48000, or with Measure carriers or Auto fine
+  tune ticked: `hifi-decode` refuses those for Betamax HiFi.
 
 ## Screenshots
 
