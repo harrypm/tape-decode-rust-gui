@@ -2,7 +2,8 @@
 
 **Started:** 2026-12-25 13:42
 **User request:** "Port vhs-decode's HiFi-Decode to Tape Decode Rust"
-**Branch:** `feat/hifi-decode`, six commits on `feat/cvbs-decode` dbb5c58 (not pushed)
+**Branch:** `feat/hifi-decode`, six commits on `feat/cvbs-decode` dbb5c58 and five
+of a second round, see "Second round" (not pushed)
 **Reference:** vhs-decode upstream 15e480ac `vhsdecode/hifi/`; Python
 `hifi-decode` (`~/.local/bin`, Python 3.11) on the Decode PC.
 
@@ -226,3 +227,158 @@ subtracted at the best gain; "null" is the residual against the signal.
   rates.
 - A message when a FLAC input ends mid-frame.
 - Thread scaling past 18 threads at 40 MHz.
+
+## Second round: expander order and Betamax HiFi (2026-12-25)
+
+**User request:** "3 check the test repository if not the community
+repositories, you can also use one of the ali tapes on the decode station,
+there is a ton of sample data from current working projects to use, tap
+U-Search database to see across all the drives. Keep it local for now until
+all formats have tested working, also from MISRC GUI, add Betamax support for
+HiFi"
+
+**Commits** (on 2f42717, not pushed): 26fadcd expander before the mix,
+c34e86b Betamax HiFi, f4fbb5e launcher, f585176 docs, then this log.
+
+### Samples (found with USearch across the drives)
+
+- `Ali_Video8` tapes: all mono.
+- `Gary_8mm` Hi8 PAL `Tape_01` to `Tape_04` on the Decode PC's 18 TB drive:
+  stereo, each captured with the deck's own audio output
+  (`*_baseband_stereo_ch1_ch2_aligned.flac`), which serves as the reference.
+- Betamax HiFi: only in the community Google shared drive
+  (`000 Betamax Samples`). demento's SuperBeta HiFi capture (298 MB) was
+  copied to `~/hifi-test-samples/betamax/` on the Decode PC. The larger ones
+  (TVTA SuperBeta HiFi 0.9 to 3.8 GB, rivvit NTSC Beta HiFi 1.0 to 1.5 GB)
+  were not: they pass through the workstation's Drive cache.
+
+### Expander order (Video8 and Hi8)
+
+Answers the open item under "Not verified". Two 60 s excerpts, decoded with
+the expander after the sum/difference matrix (first-round build) and before
+it, against the deck's audio. The deck's audio correlates only about 0.3
+with any decode sample for sample, so the measures are of level, 200 Hz to
+6 kHz in 50 ms frames, over the loudest 70 % of frames.
+
+| Tape, excerpt | Order | L−R balance error | Level slope L / R | Side/mid (deck) |
+|---|---|---|---|---|
+| Tape_03, 600 s (16-bit) | matrix, then expand | 2.33 dB | | |
+| | expand, then matrix | 0.27 dB | 0.989 / 0.972 | −6.0 dB (−6.8) |
+| | Python hifi-decode | 0.91 dB | 1.061 / 1.014 | −9.5 dB (−6.8) |
+| Tape_01, 300 s (8-bit) | matrix, then expand | 2.23 dB | 1.465 / 1.243 | −5.1 dB (−9.6) |
+| | expand, then matrix | 0.30 dB | 1.018 / 0.892 | −9.3 dB (−9.6) |
+| | Python hifi-decode | 1.17 dB | 1.344 / 1.087 | −10.4 dB (−9.6) |
+
+- Each carrier is now expanded before the mix, for every system; the mix
+  moved from the `Finisher` to the end of the `PostProcessor`.
+- Video8's make-up gain went from 6 to 0 dB. The mono Video8 capture keeps
+  its level: −23.70 dBFS before, −23.68 dBFS now, mono on both channels.
+- VHS: the fixture decodes byte for byte as in the first round in stereo,
+  left, right, at 44.1 and 192 kHz, with RMS detection, normalize, auto fine
+  tune and with every stage off, and so does Tape 22 with the defaults.
+  `sum` and `mid-side` changed on purpose.
+- `flac --skip` refuses the Tape_01 capture, whose header has no sample
+  count; the excerpt was cut by decoding from the start.
+
+### Betamax HiFi
+
+- NTSC Beta and SuperBeta HiFi: four carriers at 87.75, 97.25, 106.75 and
+  116.25 times the line frequency (1.3807, 1.5302, 1.6796, 1.8291 MHz), left
+  and right of the first head, left and right of the second. Profile
+  `NTSC_BETAMAX_HIFI` (`fm_audio_channels.system` `beta_hifi`), also for a
+  SuperBeta HiFi tape. PAL Betamax HiFi uses heads of its own and is not
+  decoded.
+- `demodulate` gives both heads' audio of each channel and both carriers'
+  power on the 192 kHz grid. `hifi/heads.rs` joins them: the head on the tape
+  is the one whose carriers stand above the other's crosstalk, against a
+  threshold half way between the low and high tenths of the power ratio
+  around each 25 ms cell. The cells sit on a grid fixed to the stream, so the
+  join does not depend on the block cut (unit test; 1 and 36 threads give the
+  same file).
+- On the test capture the head's own carriers are at −32 dB and the other
+  head's crosstalk at −42 to −43 dB. The disturbance at a switch spans four
+  192 kHz samples; its pulse area is 0.95 full-scale samples in the median.
+- Head-switch repair. The Beta playback equaliser turns any error at the
+  switch into a 0.3 ms pulse, so the interpolators were compared on the real
+  joined audio by bridging the middle of each field, where the true audio is
+  known. Level of the resulting pulse train after the equaliser (programme:
+  −25.1 dBFS):
+
+  | Repair | Pulse train |
+  |---|---|
+  | none (the real switches) | −57.6 dBFS |
+  | straight line, 6 samples | −63.6 dBFS |
+  | straight line, 14 samples (73 µs) | −50.7 dBFS |
+  | least-squares cubic, 6 samples | −62.3 to −66.9 dBFS |
+  | prediction from the audio's autocorrelation, 6 samples | −72.1 dBFS |
+
+  The last is used: 32 neighbours either side, autocorrelation of 2048
+  samples either side. The VHS head-switch remover is not run on joined
+  audio: on a synthetic capture it left an error of 0.064 against 0.032
+  without it.
+- Playback processing (`hifi/beta.rs`): equaliser, two line-frequency
+  notches, the stereo-linked wide-band gain, treble shelf and top shelf in
+  1 ms steps, and a 20 kHz low-pass, after `gui_beta_hifi.c` of MISRC GUI at
+  edd17064. The filters are fixed to 48 kHz. `--no-deemphasis` skips the
+  fixed filters, `--no-expander` the gains.
+- Refused for Betamax HiFi: `--audio-rate` other than 48000,
+  `--auto-fine-tune`, `--bias-guess`, `--left-carrier`, `--right-carrier`,
+  and the options that tune the expander and the de-emphasis.
+- The end report names the channels left and right. Carrier offsets come
+  from the `Finisher` for every system (VHS reports are unchanged).
+
+Test capture: `demento_SB-UltramanDynaTitle-BII_superbeta_HiFi_ntscj_cxadc_40msps.flac`
+(8-bit, 40 MHz, 13.9 s), decoded with `--profile NTSC_BETAMAX_HIFI`:
+666,266 frames, peak 37.34 %, carrier offsets +0.10 / +0.11 kHz, no
+dropouts. FLAC 24-bit 48000 Hz 2 ch 13.881 s by ffprobe and MediaInfo;
+`flac -t` passes. 19.3 s on 36 threads (0.7 times real time: four carriers),
+160.7 s on one; 2.2 GB peak memory.
+
+Reference: there is no Python decoder for Betamax HiFi. MISRC GUI's decoder
+was run over the whole capture by a small harness (a 63-tap half-band filter
+to 20 MHz, then `gui_beta_hifi_process`).
+
+| Measure | Result |
+|---|---|
+| Level per octave band, 60 Hz to 12 kHz | within 0.4 dB of MISRC GUI |
+| 12 to 20 kHz | 7 to 9 dB below MISRC GUI; coherence 0.11 to 0.18 |
+| 50 ms frame level, difference | 0.33 dB standard deviation, slope 0.99 |
+| Delay | 23 frames (0.48 ms, MISRC GUI later), steady within 0.1 frame |
+| Null, 200 Hz to 6 kHz, whole file | −10.4 / −10.9 dB |
+| Null by position in the field | −27 dB between the switches, −2 dB at them |
+
+78 % of the difference's energy sits in 1 % of the samples, at the head
+switches. There MISRC GUI's output has pulses of up to 0.65 that this decode
+has not (peak 0.846 against 0.373); the joined audio of this decode holds
+nothing of that size at those switches.
+
+### Launcher
+
+- A `beta_hifi` profile is refused at launch at another audio rate or with
+  Measure carriers or Auto fine tune ticked. The layout check gained these
+  cases ("OK: Betamax HiFi command"). Only tooltips and messages changed;
+  the re-rendered screenshots are the same files.
+- `decode.py --selftest` reads `beta_hifi` back from `NTSC_BETAMAX_HIFI`.
+
+### Verification
+
+- `cargo test --release --workspace`: 41 library and 15 CLI tests pass. New:
+  the head join (fields, a weak head under crosstalk, independence of the
+  cut, short runs, a bridged switch), the Beta playback (gain against level,
+  line notch, switched off), a synthetic four-carrier capture end to end,
+  the mix modes, and a left-only programme through sum and difference
+  carriers.
+- The first commit of the round was built and tested on its own (32 + 15
+  tests).
+
+### Not verified
+
+- Betamax HiFi on more than this one capture: plain NTSC Beta HiFi and the
+  longer SuperBeta HiFi captures are still to be copied.
+- Heads whose carriers sit at different offsets would leave a 30 Hz step;
+  this tape's two heads are both at +0.6e-3 of full scale. Not handled.
+- The pulses in MISRC GUI's output were seen with the harness, not in the
+  GUI.
+- The launcher's hifi-decode tool on a real display.
+- A stereo Video8 tape and NTSC Hi8 (both Hi8 references are PAL); NTSC VHS
+  HiFi on a capture that is NTSC.
