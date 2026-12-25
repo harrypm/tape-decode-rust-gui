@@ -6,7 +6,8 @@ visible widget, drives the selections that change labels and choices (profile
 parts, a composite profile, file-name detection, thread count, the profile
 params JSON path, the hifi-decode tool and its options) and reports any widget
 whose position or size changed. Also checks the command the hifi-decode tool
-builds from the form. Exits 1 if anything moved or the command is wrong.
+builds from the form, and what it refuses for Betamax HiFi. Exits 1 if
+anything moved or a command is wrong.
 
 Run from the repository root:
     QT_QPA_PLATFORM=offscreen python3 scripts/dev/check_launcher_layout.py
@@ -152,9 +153,31 @@ built = window._build_hifi_args(strict=True)
 command_ok = built == expected
 print("OK: hifi-decode command" if command_ok else f"FAIL: hifi-decode command is {built}")
 
+
+def refused() -> bool:
+    try:
+        window._build_hifi_args(strict=True)
+    except RuntimeError:
+        return True
+    return False
+
+
+# Betamax HiFi is refused at another audio rate and with the carriers measured
+# or fine tuned, and built once those are left alone.
+window.input_edit.setText("/x/NTSC_Betamax_HiFi_Tape_01_40msps.flac")
+pump(2.0)
+beta_ok = selector.profile() == "NTSC_BETAMAX_HIFI" and refused()
+pick(window.hifi_rate_combo, "48000")
+beta_ok = beta_ok and refused()
+window.hifi_bias_guess_check.setChecked(False)
+window.hifi_auto_fine_tune_check.setChecked(False)
+built = [] if refused() else window._build_hifi_args(strict=True)
+beta_ok = beta_ok and built[:3] == ["hifi-decode", "--profile", "NTSC_BETAMAX_HIFI"] and "--audio-rate" not in built
+print("OK: Betamax HiFi command" if beta_ok else f"FAIL: Betamax HiFi command is {built}")
+
 pick_tool("decode")
 pump(0.5)
 shown = [widget.isVisible() for widget in (window.hifi_mode_combo, window.hifi_normalize_check)]
 tool_ok = not any(shown)
 print("OK: HiFi options hidden for decode" if tool_ok else "FAIL: HiFi options shown for decode")
-sys.exit(0 if moved_total == 0 and command_ok and tool_ok else 1)
+sys.exit(0 if moved_total == 0 and command_ok and beta_ok and tool_ok else 1)

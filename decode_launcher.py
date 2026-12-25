@@ -94,7 +94,7 @@ TOOLS = [
         label="tape-decode hifi-decode (guided)",
         subcommand="hifi-decode",
         notes=(
-            "Decodes the FM audio (VHS HiFi, Video8 and Hi8) of an RF capture to an audio file,\n"
+            "Decodes the FM audio (VHS HiFi, Video8, Hi8, Betamax HiFi) of an RF capture to an audio file,\n"
             "from the form fields and the HiFi options."
         ),
     ),
@@ -781,13 +781,13 @@ class DecodeLauncherWindow(QWidget):
             self.hifi_mode_combo.addItem(ui_label)
         self.hifi_mode_combo.setToolTip(
             "What the output channels carry (--audio-mode). The format default is\n"
-            "stereo for VHS and S-VHS, and L+R / L-R stereo for Video8 and Hi8.\n"
+            "stereo for VHS, S-VHS and Betamax, and L+R / L-R stereo for Video8 and Hi8.\n"
             "The dual mono modes write _channel_1 and _channel_2 files."
         )
         self.hifi_rate_combo = QComboBox()
         self.hifi_rate_combo.addItems(HIFI_AUDIO_RATES)
         self.hifi_rate_combo.setCurrentText(HIFI_AUDIO_RATE_DEFAULT)
-        self.hifi_rate_combo.setToolTip("Output sample rate in Hz (--audio-rate).")
+        self.hifi_rate_combo.setToolTip("Output sample rate in Hz (--audio-rate). Betamax HiFi decodes at 48000 only.")
         self.hifi_format_combo = QComboBox()
         for ui_label, _value in HIFI_OUTPUT_FORMATS:
             self.hifi_format_combo.addItem(ui_label)
@@ -1577,8 +1577,17 @@ class DecodeLauncherWindow(QWidget):
             if self._profile_fm_audio == "":
                 raise RuntimeError(
                     "The selected profile has no FM audio that hifi-decode decodes.\n"
-                    "VHS, S-VHS, Video8 and Hi8 profiles do."
+                    "VHS, S-VHS, Video8, Hi8 and Betamax HiFi profiles do.\n"
+                    "For a SuperBeta HiFi tape pick Betamax (β) with HiFi: its audio carriers are the same."
                 )
+            if self._profile_fm_audio == "beta_hifi":
+                if self.hifi_rate_combo.currentText().strip() != HIFI_AUDIO_RATE_DEFAULT:
+                    raise RuntimeError("Betamax HiFi decodes at 48000 Hz only. Set the audio rate to 48000.")
+                if self.hifi_bias_guess_check.isChecked() or self.hifi_auto_fine_tune_check.isChecked():
+                    raise RuntimeError(
+                        "Measure carriers and Auto fine tune do not apply to Betamax HiFi,\n"
+                        "whose channels have a carrier per head. Untick them."
+                    )
 
         profile = self.profile_selector.profile()
         if strict and not profile:

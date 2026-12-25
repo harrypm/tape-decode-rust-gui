@@ -528,8 +528,8 @@ def flattened_is_baseband(data: dict) -> bool:
 
 
 def flattened_fm_audio_system(data: dict) -> Optional[str]:
-    """The standard of a flattened profile's FM audio ("vhs_hifi" or
-    "video8_afm"), which hifi-decode decodes; None when the format records no
+    """The standard of a flattened profile's FM audio ("vhs_hifi", "video8_afm"
+    or "beta_hifi"), which hifi-decode decodes; None when the format records no
     FM audio or its audio is not decoded."""
     channels = data["decoder_params"].get("fm_audio_channels")
     return channels.get("system") if isinstance(channels, dict) else None

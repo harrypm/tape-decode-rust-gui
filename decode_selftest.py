@@ -163,12 +163,17 @@ def run_selftest() -> int:
     except Exception as exc:  # noqa: BLE001
         failures.append(f"baseband profile detection: {exc}")
 
-    # 4e) The FM audio hifi-decode decodes: VHS HiFi, Video8 and Hi8 AFM, and
-    # none for a format without it.
+    # 4e) The FM audio hifi-decode decodes: VHS HiFi, Video8 and Hi8 AFM,
+    # Betamax HiFi, and none for a format without it.
     try:
         from decode_runtime import flattened_fm_audio_system, flattened_profile
 
-        for name, system in (("PAL_VHS", "vhs_hifi"), ("PAL_HI8", "video8_afm"), ("PAL_CVBS", None)):
+        for name, system in (
+            ("PAL_VHS", "vhs_hifi"),
+            ("PAL_HI8", "video8_afm"),
+            ("NTSC_BETAMAX_HIFI", "beta_hifi"),
+            ("PAL_CVBS", None),
+        ):
             data = flattened_profile(name, timeout_seconds=30)
             if data is None:
                 failures.append(f"FM audio detection: {name} could not be flattened")
