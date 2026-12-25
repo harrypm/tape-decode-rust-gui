@@ -527,6 +527,14 @@ def flattened_is_baseband(data: dict) -> bool:
     return bool(data["decoder_params"].get("baseband", False))
 
 
+def flattened_fm_audio_system(data: dict) -> Optional[str]:
+    """The standard of a flattened profile's FM audio ("vhs_hifi" or
+    "video8_afm"), which hifi-decode decodes; None when the format records no
+    FM audio or its audio is not decoded."""
+    channels = data["decoder_params"].get("fm_audio_channels")
+    return channels.get("system") if isinstance(channels, dict) else None
+
+
 def flattened_is_composite(data: dict) -> bool:
     """Whether a flattened profile writes a single combined CVBS .tbc.
 

@@ -19,7 +19,8 @@ passthrough). Proves the PyInstaller onefile bundle is self-contained:
    (`write-profile --out -`): CVBS format profiles (SMPTE Type C,
    Quadruplex, and the direct-composite SECAM variants -- single combined
    .tbc output) read back as composite, and a colour-under profile (VHS)
-   does not.
+   does not. The standard of a profile's FM audio, which decides whether
+   `hifi-decode` takes it, reads back the same way.
 5. On x86-64, `tape-decode cpu-level` reports the CPU's x86-64 level, which
    the launcher's Auto build choice uses.
 
@@ -161,6 +162,22 @@ def run_selftest() -> int:
                 failures.append(f"baseband detection: {name} not reported as composite")
     except Exception as exc:  # noqa: BLE001
         failures.append(f"baseband profile detection: {exc}")
+
+    # 4e) The FM audio hifi-decode decodes: VHS HiFi, Video8 and Hi8 AFM, and
+    # none for a format without it.
+    try:
+        from decode_runtime import flattened_fm_audio_system, flattened_profile
+
+        for name, system in (("PAL_VHS", "vhs_hifi"), ("PAL_HI8", "video8_afm"), ("PAL_CVBS", None)):
+            data = flattened_profile(name, timeout_seconds=30)
+            if data is None:
+                failures.append(f"FM audio detection: {name} could not be flattened")
+            elif flattened_fm_audio_system(data) != system:
+                failures.append(
+                    f"FM audio detection: {name} gave {flattened_fm_audio_system(data)!r}, not {system!r}"
+                )
+    except Exception as exc:  # noqa: BLE001
+        failures.append(f"FM audio detection: {exc}")
 
     # 4b) A vhs-decode params file reaches the bundled binary: turning on
     # is_composite_color through rf_params makes a VHS profile composite.
