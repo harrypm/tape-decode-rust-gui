@@ -95,6 +95,8 @@ def main() -> None:
         "decode_update",
         "--hidden-import",
         "decode_version",
+        "--hidden-import",
+        "decode_hifi_gui",
         "--add-binary",
         f"{tape_decode_bin};.",
         "--add-data",

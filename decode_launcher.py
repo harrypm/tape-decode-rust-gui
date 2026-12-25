@@ -84,6 +84,10 @@ class ToolSpec:
     notes: str = ""
 
 
+# The tool that opens a window of the launcher instead of running a command.
+HIFI_WINDOW_TOOL = "hifi-window"
+
+
 TOOLS = [
     ToolSpec(
         label="tape-decode decode (guided)",
@@ -96,6 +100,15 @@ TOOLS = [
         notes=(
             "Decodes the FM audio (VHS HiFi, Video8, Hi8, Betamax HiFi) of an RF capture to an audio file,\n"
             "from the form fields and the HiFi options."
+        ),
+    ),
+    ToolSpec(
+        label="tape-decode hifi-decode (HiFi-Decode window)",
+        subcommand=HIFI_WINDOW_TOOL,
+        notes=(
+            "Opens the HiFi-Decode window: the FM audio decoder with its own controls, dials for the\n"
+            "expander and de-emphasis, a preview that plays while it decodes, pause and stop.\n"
+            "It takes the input file of the form."
         ),
     ),
     ToolSpec(
@@ -648,6 +661,7 @@ class DecodeLauncherWindow(QWidget):
     def __init__(self):
         super().__init__()
         self._tools = TOOLS
+        self._hifi_window = None
         self._settings = QSettings("decode-rust-gui", "decode-rust-gui")
         self._update_result.connect(self._on_update_result)
         self.resize(860, 360)
@@ -1059,6 +1073,9 @@ class DecodeLauncherWindow(QWidget):
         launch_analyse = QAction("Launch tbc-analyse", self)
         launch_analyse.triggered.connect(self._launch_tbc_tools)
         file_menu.addAction(launch_analyse)
+        open_hifi = QAction("Open HiFi-Decode window", self)
+        open_hifi.triggered.connect(self._open_hifi_window)
+        file_menu.addAction(open_hifi)
         file_menu.addSeparator()
         quit_action = QAction("Quit", self)
         quit_action.setShortcut(QKeySequence.StandardKey.Quit)
@@ -1232,6 +1249,10 @@ class DecodeLauncherWindow(QWidget):
             self.detect_from_name_check,
         ):
             widget.setEnabled(guided)
+        if tool.subcommand == HIFI_WINDOW_TOOL:
+            # The window takes the capture and sets everything else itself.
+            self.input_edit.setEnabled(True)
+            self.input_browse_button.setEnabled(True)
         self.include_metadata_check.setEnabled(decode_selected)
 
         # A baseband CVBS capture is no FM recording: the level adjustment is
@@ -1693,6 +1714,8 @@ class DecodeLauncherWindow(QWidget):
         )
 
     def _terminal_preview_command(self, tool: ToolSpec) -> str:
+        if tool.subcommand == HIFI_WINDOW_TOOL:
+            return "[opens the HiFi-Decode window, which runs tape-decode hifi-decode from its own controls]"
         level = self._selected_microarch_level()
         try:
             command = self._build_command(tool, strict=False)
@@ -1963,8 +1986,32 @@ class DecodeLauncherWindow(QWidget):
             env["CARGO_TARGET_DIR"] = target_dir
         return env
 
+    def _open_hifi_window(self) -> None:
+        """Show the HiFi-Decode window with the form's capture. One window is
+        kept; a capture is not handed to it while it decodes."""
+        from decode_hifi_gui import STOP_STATE, HifiDecodeWindow
+
+        input_path = self.input_edit.text().strip()
+        window = self._hifi_window
+        if window is None:
+            window = HifiDecodeWindow(input_file=input_path, level=self._selected_microarch_level)
+            window.setWindowIcon(self.windowIcon())
+            self._hifi_window = window
+        elif (
+            input_path
+            and window.transport_state == STOP_STATE
+            and input_path != window.file_input_textbox.text().strip()
+        ):
+            window.set_input_file(input_path)
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
     def _launch_selected_tool(self) -> None:
         tool = self._selected_tool()
+        if tool.subcommand == HIFI_WINDOW_TOOL:
+            self._open_hifi_window()
+            return
         working_directory = self._effective_working_directory()
         if not working_directory.is_dir():
             QMessageBox.critical(

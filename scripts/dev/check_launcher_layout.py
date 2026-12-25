@@ -91,6 +91,7 @@ steps = [
     ("4 threads", lambda: window.threads_spin.setValue(4)),
     ("params JSON ticked", lambda: window.use_params_file_check.setChecked(True)),
     ("params JSON unticked", lambda: window.use_params_file_check.setChecked(False)),
+    ("HiFi-Decode window tool", lambda: pick_tool(decode_launcher.HIFI_WINDOW_TOOL)),
     ("hifi-decode tool", lambda: pick_tool("hifi-decode")),
     (
         "HiFi options",
@@ -180,4 +181,25 @@ pump(0.5)
 shown = [widget.isVisible() for widget in (window.hifi_mode_combo, window.hifi_normalize_check)]
 tool_ok = not any(shown)
 print("OK: HiFi options hidden for decode" if tool_ok else "FAIL: HiFi options shown for decode")
-sys.exit(0 if moved_total == 0 and command_ok and beta_ok and tool_ok else 1)
+
+# The HiFi-Decode window tool opens one window, with the form's capture.
+pick_tool(decode_launcher.HIFI_WINDOW_TOOL)
+pump(0.5)
+preview = window._terminal_preview_command(window._selected_tool())
+window._launch_selected_tool()
+pump(0.5)
+opened = window._hifi_window
+window._launch_selected_tool()
+pump(0.2)
+window_ok = (
+    "HiFi-Decode window" in preview
+    and window.input_edit.isEnabled()
+    and opened is not None
+    and window._hifi_window is opened
+    and opened.isVisible()
+    and opened.file_input_textbox.text() == window.input_edit.text()
+)
+print("OK: HiFi-Decode window tool" if window_ok else f"FAIL: HiFi-Decode window tool ({preview})")
+if opened is not None:
+    opened.close()
+sys.exit(0 if moved_total == 0 and command_ok and beta_ok and tool_ok and window_ok else 1)

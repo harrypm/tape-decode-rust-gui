@@ -23,6 +23,8 @@ passthrough). Proves the PyInstaller onefile bundle is self-contained:
    `hifi-decode` takes it, reads back the same way.
 5. On x86-64, `tape-decode cpu-level` reports the CPU's x86-64 level, which
    the launcher's Auto build choice uses.
+6. The HiFi-Decode window builds and makes a `hifi-decode` command, and a
+   bundle carries the Qt module its preview plays through.
 
 Prints `SELFTEST OK` and exits 0 on success; exits non-zero with a clear
 message on failure. Designed to run headless in CI via QT_QPA_PLATFORM=offscreen.
@@ -251,6 +253,26 @@ def run_selftest() -> int:
             failures.append(f"tape format names altered: {', '.join(changed)}")
     except Exception as exc:  # noqa: BLE001
         failures.append(f"tape format names: {exc}")
+
+    # 7) The HiFi-Decode window builds and makes a hifi-decode command; a
+    #    bundle carries the Qt module its preview plays through.
+    try:
+        from PyQt6.QtWidgets import QApplication
+
+        import decode_hifi_gui
+
+        app = QApplication.instance() or QApplication(sys.argv)
+        window = decode_hifi_gui.HifiDecodeWindow(input_file="VHS_PAL_SP_Tape_07_hifi_rf_8-bit_10msps.flac")
+        built = decode_hifi_gui.hifi_arguments(window.get_values(), window._current_carriers(), preview=False)
+        window.close()
+        window.deleteLater()
+        app.processEvents()
+        if built[:5] != ["hifi-decode", "--profile", "PAL_VHS", "--frequency", "10"]:
+            failures.append(f"HiFi-Decode window: unexpected command {built}")
+        if getattr(sys, "frozen", False) and decode_hifi_gui.QAudioSink is None:
+            failures.append("HiFi-Decode window: PyQt6.QtMultimedia is not in the bundle")
+    except Exception as exc:  # noqa: BLE001
+        failures.append(f"HiFi-Decode window: {exc}")
 
     if failures:
         for item in failures:
