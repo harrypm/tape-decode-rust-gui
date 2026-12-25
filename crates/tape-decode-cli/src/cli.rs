@@ -115,7 +115,7 @@ struct Cli {
 enum Command {
     /// Decode an RF capture.
     Decode(DecodeArgs),
-    /// Decode the FM audio (VHS HiFi, Video8 and Hi8 AFM) of an RF capture to an audio file.
+    /// Decode the FM audio (VHS HiFi, Video8 and Hi8 AFM, Betamax HiFi) of an RF capture to an audio file.
     HifiDecode(crate::hifi::HifiDecodeArgs),
     /// Flatten a named profile and write it to a JSON file.
     WriteProfile(WriteProfileArgs),

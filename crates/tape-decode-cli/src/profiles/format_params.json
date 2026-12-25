@@ -63,10 +63,11 @@
         "mid": 100000.0
       },
       "fm_audio_channels": {
-        "channel_0_freq": 1380000.0,
-        "channel_1_freq": 1680000.0,
-        "channel_2_freq": 1530000.0,
-        "channel_3_freq": 1830000.0
+        "channel_0_freq": 1380681.818181818,
+        "channel_1_freq": 1679632.867132867,
+        "channel_2_freq": 1530157.342657343,
+        "channel_3_freq": 1829108.391608392,
+        "system": "beta_hifi"
       },
       "nonlinear": {
         "exp_scaling": 0.37,

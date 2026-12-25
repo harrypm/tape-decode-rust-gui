@@ -1,16 +1,20 @@
-//! FM audio decoding: the two frequency-modulated audio carriers recorded by
-//! the video heads (VHS HiFi, Video8 AFM), from the RF capture to audio.
+//! FM audio decoding: the frequency-modulated audio carriers recorded by
+//! the video heads (VHS HiFi, Video8 AFM, Beta HiFi), from the RF capture to
+//! audio.
 //!
 //! The decode runs in three steps. [`HifiSpec::demodulate`] turns a block of
-//! RF into both carriers' audio at [`INTERMEDIATE_RATE`]; it keeps no state,
+//! RF into the carriers' audio at [`INTERMEDIATE_RATE`]; it keeps no state,
 //! so blocks demodulate in any order and in parallel. A [`Finisher`] joins
-//! the blocks in stream order, compensates dropouts, removes the head-switch
-//! pulses and resamples to the output rate. A [`PostProcessor`] then undoes
-//! the recorder's emphasis and compression and mixes the carriers into the
+//! the blocks in stream order, joins the heads' carriers where each head has
+//! its own, compensates dropouts, removes the head-switch pulses and
+//! resamples to the output rate. A [`PostProcessor`] then undoes the
+//! recorder's emphasis and compression and mixes the carriers into the
 //! output channels.
 
+mod beta;
 mod design;
 mod dropout;
+mod heads;
 mod headswitch;
 mod post;
 mod resample;
@@ -23,6 +27,7 @@ use crate::optimized::{narrow_sos, sosfiltfilt_f32};
 use crate::request::FmAudioSystem;
 use design::cheby2_bandpass;
 use dropout::DropoutCompensator;
+use heads::HeadCarriers;
 use headswitch::HeadSwitch;
 use resample::{
     cic_droop_compensation, cic_time_offset, crossing_density, rational, Resampler, CIC_ORDER,
@@ -76,7 +81,7 @@ impl AudioMode {
     /// The mode a system's recordings are made in.
     pub fn standard(system: FmAudioSystem) -> Self {
         match system {
-            FmAudioSystem::VhsHifi => AudioMode::Stereo,
+            FmAudioSystem::VhsHifi | FmAudioSystem::BetaHifi => AudioMode::Stereo,
             FmAudioSystem::Video8Afm => AudioMode::MidSide,
         }
     }
@@ -97,8 +102,12 @@ pub struct HifiRequest {
     pub input_rate_hz: f64,
     pub output_rate_hz: u32,
     pub system: FmAudioSystem,
-    /// Centre frequency of each carrier.
+    /// Centre frequency of each channel's carrier.
     pub carriers_hz: [f64; 2],
+    /// The second head's carriers, for a system whose heads each record on
+    /// carriers of their own; [`Self::carriers_hz`] are then the first
+    /// head's.
+    pub second_head_carriers_hz: Option<[f64; 2]>,
     /// Peak deviation of each carrier: the deviation that decodes to ±1.
     pub deviations_hz: [f64; 2],
     /// Fields per second, the rate of the head switches.
@@ -129,6 +138,7 @@ pub struct HifiSpec {
     decimation: usize,
     settle: i64,
     carriers: [Option<Carrier>; 2],
+    second_head: Option<[Option<Carrier>; 2]>,
     to_intermediate: Resampler,
     to_output: Option<Resampler>,
     head_switch: Option<HeadSwitch>,
@@ -156,10 +166,21 @@ impl HifiSpec {
         if !request.gain.is_finite() {
             bail!("the gain must be a finite number");
         }
+        let per_head = request.system.carriers_per_head();
+        if per_head != request.second_head_carriers_hz.is_some() {
+            bail!("the second head has carriers of its own in Beta HiFi, and only there");
+        }
+        if per_head && request.auto_fine_tune {
+            bail!("automatic fine tuning is not available for Beta HiFi, whose carriers alternate");
+        }
+        if per_head && request.output_rate_hz != beta::RATE {
+            bail!("Beta HiFi audio is decoded at {} Hz only", beta::RATE);
+        }
         let decodes = request.mode.decodes();
         let half_widths = request.system.band_half_widths();
-        for channel in 0..2 {
-            let (carrier, deviation) = (request.carriers_hz[channel], request.deviations_hz[channel]);
+        let heads = [Some(request.carriers_hz), request.second_head_carriers_hz];
+        for (channel, carriers) in heads.into_iter().flatten().flat_map(|carriers| carriers.into_iter().enumerate()) {
+            let (carrier, deviation) = (carriers, request.deviations_hz[channel]);
             if !(deviation.is_finite() && deviation > 0.0) {
                 bail!("the carrier deviation must be positive");
             }
@@ -210,18 +231,21 @@ impl HifiSpec {
             )
         });
 
-        let head_switch = request
-            .head_switch_interpolation
-            .then(|| HeadSwitch::new(request.field_rate_hz));
+        // Carriers that alternate with the heads have their switches
+        // repaired where they are joined.
+        let head_switch =
+            (request.head_switch_interpolation && !per_head).then(|| HeadSwitch::new(request.field_rate_hz));
         let dropout = (request.dropout != DropoutMode::Off).then(DropoutCompensator::new);
         let context = head_switch.as_ref().map_or(0, HeadSwitch::context)
-            + dropout.as_ref().map_or(0, |_| DropoutCompensator::context());
+            + dropout.as_ref().map_or(0, |_| DropoutCompensator::context())
+            + if per_head { heads::context() } else { 0 };
 
         let mut spec = HifiSpec {
             rate_ratio,
             decimation,
             settle: ((SETTLE_SECONDS * rate / decimation as f64).ceil() as usize * decimation) as i64,
             carriers: [None, None],
+            second_head: None,
             to_intermediate,
             to_output,
             head_switch,
@@ -229,22 +253,22 @@ impl HifiSpec {
             context: context as i64,
             request,
         };
-        for channel in 0..2 {
-            if decodes[channel] {
-                spec.carriers[channel] = Some(spec.carrier(channel, spec.request.carriers_hz[channel]));
-            }
-        }
+        let carriers = |nominal: [f64; 2]| {
+            [0, 1].map(|channel| decodes[channel].then(|| spec.carrier(channel, nominal[channel], nominal[channel])))
+        };
+        let (first, second) = (carriers(spec.request.carriers_hz), spec.request.second_head_carriers_hz.map(carriers));
+        (spec.carriers, spec.second_head) = (first, second);
         Ok(spec)
     }
 
-    /// The carrier of `channel` with its band-pass centred on `centre_hz`.
-    /// The audio is always measured from the channel's nominal carrier.
-    fn carrier(&self, channel: usize, centre_hz: f64) -> Carrier {
+    /// The carrier of `channel` at `nominal_hz`, with its band-pass centred
+    /// on `centre_hz`. The audio is always measured from the nominal carrier.
+    fn carrier(&self, channel: usize, nominal_hz: f64, centre_hz: f64) -> Carrier {
         let request = &self.request;
         let half_width = request.system.band_half_widths()[channel];
         let full_scale = CROSSING_WEIGHT as f64 * (self.decimation as f64).powi(CIC_ORDER as i32);
         // A carrier crosses zero twice per cycle.
-        let rest = 2.0 * request.carriers_hz[channel] / request.input_rate_hz;
+        let rest = 2.0 * nominal_hz / request.input_rate_hz;
         Carrier {
             sections: narrow_sos(&cheby2_bandpass(
                 BANDPASS_ORDER,
@@ -301,15 +325,14 @@ impl HifiSpec {
     }
 
     /// Demodulate the first `samples` intermediate samples of block `block`
-    /// from `rf`, the input over [`Self::rf_span`]. A channel the audio mode
-    /// does not use is `None`.
-    pub fn demodulate(&self, block: u64, rf: &[f32], samples: usize) -> [Option<Vec<f32>>; 2] {
+    /// from `rf`, the input over [`Self::rf_span`].
+    pub fn demodulate(&self, block: u64, rf: &[f32], samples: usize) -> Demodulated {
         let (start, end) = self.rf_span(block);
         assert_eq!(rf.len() as i64, end - start, "the RF covers the block's span");
         assert!(samples <= BLOCK_SAMPLES);
         let first = (block * BLOCK_SAMPLES as u64) as i64;
-        let run = |carrier: &Carrier| {
-            let density = crossing_density(&sosfiltfilt_f32(&carrier.sections, rf), self.decimation, carrier.zero_weight);
+        let audio_of = |carrier: &Carrier, filtered: &[f32]| {
+            let density = crossing_density(filtered, self.decimation, carrier.zero_weight);
             let baseband: Vec<f32> = density
                 .iter()
                 .map(|&value| (value.wrapping_sub(carrier.rest) as f64 * carrier.scale) as f32)
@@ -319,32 +342,61 @@ impl HifiSpec {
                 .run(&baseband, start.div_euclid(self.decimation as i64), first, &mut audio);
             audio
         };
-        let mut channels = [None, None];
-        for (channel, carrier) in self.carriers.iter().enumerate() {
-            let Some(carrier) = carrier else { continue };
-            let mut audio = run(carrier);
-            if self.request.auto_fine_tune {
-                let nominal = self.request.carriers_hz[channel];
-                let measured = nominal + mean(&audio) * self.request.deviations_hz[channel];
-                let centre = measured
-                    .round()
-                    .clamp(nominal - FINE_TUNE_LIMIT_HZ, nominal + FINE_TUNE_LIMIT_HZ);
-                if centre != nominal {
-                    audio = run(&self.carrier(channel, centre));
+        let run = |carrier: &Carrier| audio_of(carrier, &sosfiltfilt_f32(&carrier.sections, rf));
+        let with_power = |carrier: &Carrier| {
+            let filtered = sosfiltfilt_f32(&carrier.sections, rf);
+            (audio_of(carrier, &filtered), self.power(&filtered, start, first, samples))
+        };
+        Demodulated([0, 1].map(|channel| {
+            let carrier = self.carriers[channel].as_ref()?;
+            let Some(second) = &self.second_head else {
+                let mut audio = run(carrier);
+                if self.request.auto_fine_tune {
+                    let nominal = self.request.carriers_hz[channel];
+                    let measured = nominal + mean(&audio) * self.request.deviations_hz[channel];
+                    let centre = measured
+                        .round()
+                        .clamp(nominal - FINE_TUNE_LIMIT_HZ, nominal + FINE_TUNE_LIMIT_HZ);
+                    if centre != nominal {
+                        audio = run(&self.carrier(channel, nominal, centre));
+                    }
                 }
-            }
-            channels[channel] = Some(audio);
-        }
-        channels
+                return Some(Lanes { audio, second_head: None });
+            };
+            let second = second[channel].as_ref().expect("both heads decode the same channels");
+            let (audio, power) = with_power(carrier);
+            let (second_audio, second_power) = with_power(second);
+            Some(Lanes { audio, second_head: Some(SecondHead { audio: second_audio, power: [power, second_power] }) })
+        }))
+    }
+
+    /// Mean square of `filtered`, the RF from absolute sample `start`,
+    /// around each of the `samples` intermediate samples from `first`. The
+    /// RF is divided half way between the intermediate samples.
+    fn power(&self, filtered: &[f32], start: i64, first: i64, samples: usize) -> Vec<f32> {
+        let (p, q) = (i128::from(self.rate_ratio.0), i128::from(self.rate_ratio.1));
+        // The first input sample not before the middle of intermediate
+        // samples `index - 1` and `index`.
+        let edge = |index: i64| {
+            let numerator = (2 * i128::from(index) - 1) * p;
+            (-(-numerator).div_euclid(2 * q) - i128::from(start)) as usize
+        };
+        (first..first + samples as i64)
+            .map(|index| {
+                let part = &filtered[edge(index)..edge(index + 1)];
+                part.iter().map(|&value| value * value).sum::<f32>() / part.len() as f32
+            })
+            .collect()
     }
 
     /// Offset of each decoded carrier from its nominal frequency, in Hz, as
-    /// the mean of demodulated `channels`.
-    pub fn carrier_offsets(&self, channels: &[Option<Vec<f32>>; 2]) -> [Option<f64>; 2] {
+    /// the mean of a demodulated block. Carriers that alternate with the
+    /// heads are measured once they are joined: [`Finisher::carrier_offsets`].
+    pub fn carrier_offsets(&self, block: &Demodulated) -> [Option<f64>; 2] {
         [0, 1].map(|channel| {
-            channels[channel]
+            block.0[channel]
                 .as_ref()
-                .map(|audio| mean(audio) * self.request.deviations_hz[channel])
+                .map(|lanes| mean(&lanes.audio) * self.request.deviations_hz[channel])
         })
     }
 
@@ -360,25 +412,41 @@ impl HifiSpec {
     }
 
     /// Finish output frames `[first, first + frames)` from the intermediate
-    /// audio over [`Self::audio_span`]: dropouts, head switches, the output
-    /// rate and the gain. A mode that decodes one carrier has it on both
-    /// channels. With the frames come the samples of each carrier, of those
-    /// between the context, that were lost.
-    fn finish(
-        &self,
-        first: u64,
-        frames: usize,
-        mut channels: [Option<Vec<f32>>; 2],
-    ) -> ([Vec<f32>; 2], [usize; 2]) {
+    /// audio over [`Self::audio_span`]: the heads' carriers joined, dropouts,
+    /// head switches, the output rate and the gain. A mode that decodes one
+    /// channel has it on both.
+    fn finish(&self, first: u64, frames: usize, channels: [Option<Lanes>; 2]) -> Finished {
         let (start, end) = self.audio_span(first, frames);
+        let counted = self.context as usize..(end - start - self.context) as usize;
+        let mut channels = if self.second_head.is_some() {
+            heads::join(
+                channels.each_ref().map(|channel| {
+                    channel.as_ref().map(|lanes| {
+                        let second = lanes.second_head.as_ref().expect("both heads were demodulated");
+                        HeadCarriers {
+                            audio: [&lanes.audio, &second.audio],
+                            power: [&second.power[0], &second.power[1]],
+                        }
+                    })
+                }),
+                start,
+                self.request.head_switch_interpolation,
+            )
+        } else {
+            channels.map(|channel| channel.map(|lanes| lanes.audio))
+        };
+        let sums = channels.each_ref().map(|channel| {
+            channel
+                .as_ref()
+                .map_or(0.0, |audio| audio[counted.clone()].iter().map(|&value| f64::from(value)).sum::<f64>())
+        });
         let mut lost = [0; 2];
         if let Some(dropout) = &self.dropout {
             let fill = self.request.dropout == DropoutMode::Full
                 && self.request.system.left_right_carriers()
                 && !self.request.mode.dual_mono();
             let [left, right] = &mut channels;
-            let counted = self.context as usize..(end - start - self.context) as usize;
-            lost = dropout.compensate(left.as_deref_mut(), right.as_deref_mut(), start, fill, counted);
+            lost = dropout.compensate(left.as_deref_mut(), right.as_deref_mut(), start, fill, counted.clone());
         }
         let resampled = channels.map(|channel| {
             channel.map(|mut audio| {
@@ -402,14 +470,71 @@ impl HifiSpec {
             [None, None] => unreachable!("every audio mode decodes a carrier"),
         };
         let gain = self.request.gain;
-        let finished = [left, right].map(|mut audio| {
+        let audio = [left, right].map(|mut audio| {
             if gain != 1.0 {
                 audio.iter_mut().for_each(|sample| *sample *= gain);
             }
             audio
         });
-        (finished, lost)
+        Finished { audio, lost, sums, measured: counted.len() }
     }
+}
+
+/// A channel's demodulated audio. Where each head has carriers of its own
+/// it is the first head's, with the second head's beside it.
+struct Lanes {
+    audio: Vec<f32>,
+    second_head: Option<SecondHead>,
+}
+
+/// The second head's audio of a channel, and the power of the first and the
+/// second head's carrier, sample for sample with the audio.
+struct SecondHead {
+    audio: Vec<f32>,
+    power: [Vec<f32>; 2],
+}
+
+impl Lanes {
+    fn each(&self) -> impl Iterator<Item = &Vec<f32>> {
+        let second = self
+            .second_head
+            .iter()
+            .flat_map(|second| [&second.audio, &second.power[0], &second.power[1]]);
+        std::iter::once(&self.audio).chain(second)
+    }
+
+    fn each_mut(&mut self) -> impl Iterator<Item = &mut Vec<f32>> {
+        let second = self.second_head.iter_mut().flat_map(|second| {
+            let [first_power, second_power] = &mut second.power;
+            [&mut second.audio, first_power, second_power]
+        });
+        std::iter::once(&mut self.audio).chain(second)
+    }
+
+    /// The same lanes, each made from the lane here by `lane`.
+    fn map(&self, lane: impl Fn(&Vec<f32>) -> Vec<f32>) -> Lanes {
+        Lanes {
+            audio: lane(&self.audio),
+            second_head: self.second_head.as_ref().map(|second| SecondHead {
+                audio: lane(&second.audio),
+                power: [lane(&second.power[0]), lane(&second.power[1])],
+            }),
+        }
+    }
+}
+
+/// One block of demodulated audio: what [`HifiSpec::demodulate`] makes and
+/// a [`Finisher`] takes. A channel the audio mode does not use is `None`.
+pub struct Demodulated([Option<Lanes>; 2]);
+
+/// A finished block: the audio of each channel, and of the intermediate
+/// samples between the context the count that were measured, how many of
+/// each channel were lost and the sum of each channel's.
+struct Finished {
+    audio: [Vec<f32>; 2],
+    lost: [usize; 2],
+    sums: [f64; 2],
+    measured: usize,
 }
 
 fn mean(audio: &[f32]) -> f64 {
@@ -425,30 +550,54 @@ fn mean(audio: &[f32]) -> f64 {
 pub struct Finisher<'a> {
     spec: &'a HifiSpec,
     /// Intermediate audio from absolute sample `base` on.
-    audio: [Option<Vec<f32>>; 2],
+    audio: [Option<Lanes>; 2],
     base: i64,
     pushed: i64,
     /// Total intermediate samples and output frames, once the end is known.
     totals: Option<(i64, u64)>,
     next_frame: u64,
-    /// Samples of each carrier found lost, of `examined` looked at.
+    /// Samples of each channel found lost, of `examined` looked at.
     lost: [u64; 2],
     examined: u64,
+    /// Sum of each channel's audio as it was demodulated, over `measured`
+    /// samples.
+    sums: [f64; 2],
+    measured: u64,
 }
 
 impl<'a> Finisher<'a> {
     pub fn new(spec: &'a HifiSpec) -> Self {
         let decodes = spec.request.mode.decodes();
+        let empty = || Lanes {
+            audio: Vec::new(),
+            second_head: spec
+                .second_head
+                .is_some()
+                .then(|| SecondHead { audio: Vec::new(), power: [Vec::new(), Vec::new()] }),
+        };
         Finisher {
             spec,
-            audio: decodes.map(|decoded| decoded.then(Vec::new)),
+            audio: decodes.map(|decoded| decoded.then(empty)),
             base: 0,
             pushed: 0,
             totals: None,
             next_frame: 0,
             lost: [0; 2],
             examined: 0,
+            sums: [0.0; 2],
+            measured: 0,
         }
+    }
+
+    /// Offset of each decoded channel's carrier from its nominal frequency,
+    /// in Hz, over the audio finished so far; of carriers that alternate
+    /// with the heads, the offset of both together.
+    pub fn carrier_offsets(&self) -> [Option<f64>; 2] {
+        [0, 1].map(|channel| {
+            (self.audio[channel].is_some() && self.measured > 0).then(|| {
+                self.sums[channel] / self.measured as f64 * self.spec.request.deviations_hz[channel]
+            })
+        })
     }
 
     /// Share of the audio finished so far in which each carrier was lost.
@@ -462,13 +611,15 @@ impl<'a> Finisher<'a> {
     }
 
     /// Append the next demodulated block.
-    pub fn push(&mut self, channels: [Option<Vec<f32>>; 2]) {
+    pub fn push(&mut self, block: Demodulated) {
         let mut added = 0;
-        for (audio, block) in self.audio.iter_mut().zip(channels) {
+        for (audio, block) in self.audio.iter_mut().zip(block.0) {
             match (audio, block) {
                 (Some(audio), Some(block)) => {
-                    added = block.len();
-                    audio.extend_from_slice(&block);
+                    added = block.audio.len();
+                    for (lane, block) in audio.each_mut().zip(block.each()) {
+                        lane.extend_from_slice(block);
+                    }
                 }
                 (None, None) => {}
                 _ => unreachable!("the audio mode decides which carriers are decoded"),
@@ -518,24 +669,28 @@ impl<'a> Finisher<'a> {
                 })
                 .collect()
         };
-        let channels = [0, 1].map(|channel| self.audio[channel].as_ref().map(window));
-        let (block, lost) = self.spec.finish(self.next_frame, frames, channels);
+        let channels = [0, 1].map(|channel| self.audio[channel].as_ref().map(|lanes| lanes.map(window)));
+        let finished = self.spec.finish(self.next_frame, frames, channels);
         self.next_frame += frames as u64;
         if self.spec.dropout.is_some() {
-            for (total, lost) in self.lost.iter_mut().zip(lost) {
+            for (total, lost) in self.lost.iter_mut().zip(finished.lost) {
                 *total += lost as u64;
             }
-            self.examined += (end - start - 2 * self.spec.context) as u64;
+            self.examined += finished.measured as u64;
         }
+        for (total, sum) in self.sums.iter_mut().zip(finished.sums) {
+            *total += sum;
+        }
+        self.measured += finished.measured as u64;
 
         // Drop the audio no later block reads; the mirror about the end of
         // the stream reaches a few samples before the last block's span.
         let keep_from = (self.spec.audio_span(self.next_frame, 1).0 - 64).max(self.base);
-        for audio in self.audio.iter_mut().flatten() {
-            audio.drain(..(keep_from - self.base) as usize);
+        for lane in self.audio.iter_mut().flatten().flat_map(Lanes::each_mut) {
+            lane.drain(..(keep_from - self.base) as usize);
         }
         self.base = keep_from;
-        Some(block)
+        Some(finished.audio)
     }
 }
 
@@ -549,6 +704,7 @@ mod tests {
             output_rate_hz: 48_000,
             system: FmAudioSystem::VhsHifi,
             carriers_hz: [1.4e6, 1.8e6],
+            second_head_carriers_hz: None,
             deviations_hz: [150e3, 150e3],
             field_rate_hz: 50.0,
             mode,
@@ -718,10 +874,66 @@ mod tests {
             let window: Vec<f32> = (start..end)
                 .map(|i| rf[(if i < 0 { -1 - i } else { i }).clamp(0, total - 1) as usize])
                 .collect();
-            let channels = spec.demodulate(0, &window, BLOCK_SAMPLES);
-            let offset = spec.carrier_offsets(&channels)[0].unwrap();
+            let block = spec.demodulate(0, &window, BLOCK_SAMPLES);
+            let offset = spec.carrier_offsets(&block)[0].unwrap();
             assert!((offset - 6_000.0).abs() < 20.0, "measured offset {offset}");
         }
+    }
+
+    /// Beta HiFi: each head's own pair of carriers, alternating by field,
+    /// with the other head's crosstalk under them.
+    #[test]
+    fn carriers_that_alternate_with_the_heads_are_joined() {
+        let rate = 8.0e6;
+        let carriers = [[1.38e6, 1.68e6], [1.53e6, 1.83e6]];
+        let tones = [(1000.0, 0.25), (3000.0, 0.125)];
+        let field = rate / 59.94;
+        let mut phases = [[0.0f64; 2]; 2];
+        let rf: Vec<f32> = (0..9_600_000)
+            .map(|i| {
+                let t = i as f64 / rate;
+                let on_tape = (i as f64 / field) as usize % 2;
+                let mut sum = 0.0;
+                for head in 0..2 {
+                    for channel in 0..2 {
+                        let (hz, level) = tones[channel];
+                        let frequency =
+                            carriers[head][channel] + 150e3 * level * (2.0 * std::f64::consts::PI * hz * t).sin();
+                        phases[head][channel] += 2.0 * std::f64::consts::PI * frequency / rate;
+                        let amplitude = if head == on_tape { 0.2 } else { 0.02 };
+                        sum += amplitude * phases[head][channel].sin();
+                    }
+                }
+                sum as f32
+            })
+            .collect();
+        let request = HifiRequest {
+            output_rate_hz: 48_000,
+            system: FmAudioSystem::BetaHifi,
+            carriers_hz: carriers[0],
+            second_head_carriers_hz: Some(carriers[1]),
+            field_rate_hz: 59.94,
+            ..request(rate, AudioMode::Stereo)
+        };
+        let spec = HifiSpec::new(request.clone()).unwrap();
+        let ([left, right], lost) = decode_counting(&spec, &rf);
+        assert!(lost[0].unwrap() < 0.001 && lost[1].unwrap() < 0.001, "lost {lost:?}");
+        let (left_level, left_phase) = component(&left[4_800..52_800], 1000.0);
+        let (right_level, _) = component(&right[4_800..52_800], 3000.0);
+        assert!((left_level - 0.25).abs() < 2e-3, "left level {left_level}");
+        assert!((right_level - 0.125).abs() < 2e-3, "right level {right_level}");
+        assert!(left_phase.abs() < 2.0 * std::f64::consts::PI * 1000.0 * 2e-6, "left phase {left_phase}");
+        // No pulse is left where the heads change.
+        let peak = left[4_800..52_800].iter().fold(0.0f32, |peak, &value| peak.max(value.abs()));
+        assert!(peak < 0.27, "peak {peak}");
+        let unrepaired = HifiRequest { head_switch_interpolation: false, ..request.clone() };
+        let [left, _] = decode(&HifiSpec::new(unrepaired).unwrap(), &rf);
+        let peak = left[4_800..52_800].iter().fold(0.0f32, |peak, &value| peak.max(value.abs()));
+        assert!(peak > 0.28, "unrepaired peak {peak}");
+        // The alternating carriers are not fine tuned, and decode at 48 kHz.
+        assert!(HifiSpec::new(HifiRequest { auto_fine_tune: true, ..request.clone() }).is_err());
+        assert!(HifiSpec::new(HifiRequest { output_rate_hz: 44_100, ..request.clone() }).is_err());
+        assert!(HifiSpec::new(HifiRequest { second_head_carriers_hz: None, ..request }).is_err());
     }
 
     #[test]

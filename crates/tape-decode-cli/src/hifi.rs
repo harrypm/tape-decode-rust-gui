@@ -1,5 +1,5 @@
-//! The `hifi-decode` subcommand: FM audio (VHS HiFi, Video8 AFM) from an RF
-//! capture to an audio file.
+//! The `hifi-decode` subcommand: FM audio (VHS HiFi, Video8 AFM, Betamax
+//! HiFi) from an RF capture to an audio file.
 //!
 //! One thread reads the capture in overlapping blocks, a pool demodulates
 //! them, the calling thread puts the audio back in order and finishes it,
@@ -21,8 +21,8 @@ use crate::cli::{init_logging, parse_frequency, resolve_profile, CliSampleFormat
 use crate::os;
 use crate::reader::{open_source, DecodeReader};
 use tape_decode::{
-    AudioMode, CompanderParams, DropoutMode, EnvelopeDetection, Finisher, FmAudioSystem, HifiRequest,
-    HifiSpec, PostProcessor,
+    AudioMode, CompanderParams, Demodulated, DropoutMode, EnvelopeDetection, Finisher, FmAudioSystem,
+    HifiRequest, HifiSpec, PostProcessor,
 };
 
 /// Blocks of the capture's start measured by `--bias-guess`: ten seconds.
@@ -71,7 +71,7 @@ impl From<CliAudioMode> for AudioMode {
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum CliDropoutMode {
-    /// Fill a VHS dropout from the other channel, or mute it where both are lost. Video8 and Hi8 dropouts are muted: a lost difference carrier leaves mono.
+    /// Fill a VHS or Betamax dropout from the other channel, or mute it where both are lost. Video8 and Hi8 dropouts are muted: a lost difference carrier leaves mono.
     Full,
     /// Always mute dropouts.
     Mute,
@@ -119,10 +119,10 @@ pub struct HifiDecodeArgs {
     #[arg(long)]
     threads: Option<usize>,
 
-    /// What the output channels carry. Defaults to the format's own: stereo for VHS, mid-side for Video8 and Hi8. The carriers are mixed after their noise reduction is undone.
+    /// What the output channels carry. Defaults to the format's own: stereo for VHS and Betamax, mid-side for Video8 and Hi8. The carriers are mixed after their noise reduction is undone.
     #[arg(long, value_enum, ignore_case = true)]
     audio_mode: Option<CliAudioMode>,
-    /// Output sample rate in Hz.
+    /// Output sample rate in Hz. Betamax HiFi decodes at 48000 Hz only.
     #[arg(long, default_value_t = 48_000)]
     audio_rate: u32,
     /// Factor on the output level.
@@ -131,16 +131,16 @@ pub struct HifiDecodeArgs {
     /// Raise the finished audio so its peak sits at full scale. The audio is kept in a temporary file beside the output until the peak is known.
     #[arg(long)]
     normalize: bool,
-    /// Measure the carrier frequencies over the capture's first ten seconds and decode around them. Needs an input that can be read twice.
+    /// Measure the carrier frequencies over the capture's first ten seconds and decode around them. Needs an input that can be read twice. Not for Betamax HiFi.
     #[arg(long)]
     bias_guess: bool,
-    /// Centre each half second's carrier filters on the carriers measured in it.
+    /// Centre each half second's carrier filters on the carriers measured in it. Not for Betamax HiFi.
     #[arg(long)]
     auto_fine_tune: bool,
-    /// Centre frequency of the first carrier in MHz, replacing the profile's.
+    /// Centre frequency of the first carrier in MHz, replacing the profile's. Not for Betamax HiFi, which has four.
     #[arg(long, value_parser = parse_frequency, value_name = "FREQUENCY")]
     left_carrier: Option<f64>,
-    /// Centre frequency of the second carrier in MHz, replacing the profile's.
+    /// Centre frequency of the second carrier in MHz, replacing the profile's. Not for Betamax HiFi.
     #[arg(long, value_parser = parse_frequency, value_name = "FREQUENCY")]
     right_carrier: Option<f64>,
     /// Peak deviation of the first carrier in MHz, replacing the format's.
@@ -160,7 +160,7 @@ pub struct HifiDecodeArgs {
     #[arg(long, default_value_t = 0.0, value_name = "AMOUNT")]
     spectral_nr: f32,
 
-    /// Leave the audio compressed: skip the noise reduction's expander.
+    /// Leave the audio compressed: skip the noise reduction's expander. Betamax HiFi's expander and de-emphasis are fixed: the options that tune them do not apply to it.
     #[arg(long)]
     no_expander: bool,
     /// Gain after expansion in dB. Defaults to the format's: 30 for VHS, 0 for Video8 and Hi8.
@@ -288,6 +288,33 @@ pub fn run(mut args: HifiDecodeArgs) -> Result<()> {
     let Some(system) = carriers.system else {
         bail!("FM audio decoding is not available for {profile_name}");
     };
+    let second_head_carriers_hz = if system.carriers_per_head() {
+        let (Some(left), Some(right)) = (carriers.channel_2_freq, carriers.channel_3_freq) else {
+            bail!("{profile_name} lacks the FM audio carriers of its second head");
+        };
+        if args.left_carrier.is_some() || args.right_carrier.is_some() || args.bias_guess {
+            bail!("--left-carrier, --right-carrier and --bias-guess do not apply to Betamax HiFi, whose channels have a carrier per head");
+        }
+        let tuned = [
+            args.expander_gain,
+            args.expander_ratio,
+            args.expander_attack,
+            args.expander_hold,
+            args.expander_release,
+            args.expander_weighting_low_tau,
+            args.expander_weighting_high_tau,
+            args.deemphasis_low_tau,
+            args.deemphasis_high_tau,
+            args.nr_deemphasis_low_tau,
+            args.nr_deemphasis_high_tau,
+        ];
+        if tuned.iter().any(Option::is_some) || args.expander_detection.is_some() {
+            bail!("Betamax HiFi's expander and de-emphasis are fixed: only --no-expander and --no-deemphasis apply to them");
+        }
+        Some([left, right])
+    } else {
+        None
+    };
     let megahertz = |value: Option<f64>, default: f64| value.map_or(default, |mhz| mhz * 1.0e6);
     let standard_deviations = system.deviations();
     let mode = args.audio_mode.map_or_else(|| AudioMode::standard(system), AudioMode::from);
@@ -299,6 +326,7 @@ pub fn run(mut args: HifiDecodeArgs) -> Result<()> {
             megahertz(args.left_carrier, carriers.channel_0_freq),
             megahertz(args.right_carrier, carriers.channel_1_freq),
         ],
+        second_head_carriers_hz,
         deviations_hz: [
             megahertz(args.left_deviation, standard_deviations[0]),
             megahertz(args.right_deviation, standard_deviations[1]),
@@ -424,8 +452,8 @@ pub fn run(mut args: HifiDecodeArgs) -> Result<()> {
         tracing::info!("Measuring the carriers over the first {} seconds...", BIAS_GUESS_BLOCKS / 2);
         let mut sums = [0.0f64; 2];
         let mut blocks = 0u32;
-        demodulate_stream(&mut reader, &spec, threads, Some(BIAS_GUESS_BLOCKS), |channels| {
-            for (sum, offset) in sums.iter_mut().zip(spec.carrier_offsets(&channels)) {
+        demodulate_stream(&mut reader, &spec, threads, Some(BIAS_GUESS_BLOCKS), |block| {
+            for (sum, offset) in sums.iter_mut().zip(spec.carrier_offsets(&block)) {
                 *sum += offset.unwrap_or(0.0);
             }
             blocks += 1;
@@ -478,6 +506,7 @@ pub fn run(mut args: HifiDecodeArgs) -> Result<()> {
         match system {
             FmAudioSystem::VhsHifi => "VHS HiFi",
             FmAudioSystem::Video8Afm => "Video8 AFM",
+            FmAudioSystem::BetaHifi => "Betamax HiFi",
         },
         request.input_rate_hz / 1.0e6,
         request.output_rate_hz
@@ -499,7 +528,6 @@ pub fn run(mut args: HifiDecodeArgs) -> Result<()> {
         let writer = scope.spawn(move || write_blocks(block_rx, post, sinks, &channel_lists));
 
         let mut finisher = Finisher::new(spec_ref);
-        let mut offset_sums = [0.0f64; 2];
         let mut blocks = 0u64;
         let mut reported = 0u64;
         let send = |finisher: &mut Finisher| -> Result<bool> {
@@ -511,12 +539,9 @@ pub fn run(mut args: HifiDecodeArgs) -> Result<()> {
             Ok(true)
         };
         let mut open = true;
-        let rf_samples = demodulate_stream(reader_ref, spec_ref, threads, None, |channels| {
-            for (sum, offset) in offset_sums.iter_mut().zip(spec_ref.carrier_offsets(&channels)) {
-                *sum += offset.unwrap_or(0.0);
-            }
+        let rf_samples = demodulate_stream(reader_ref, spec_ref, threads, None, |block| {
             blocks += 1;
-            finisher.push(channels);
+            finisher.push(block);
             open = open && send(&mut finisher)?;
             if !open {
                 bail!("the audio writer stopped");
@@ -546,8 +571,7 @@ pub fn run(mut args: HifiDecodeArgs) -> Result<()> {
         drop(block_tx);
         let written = writer.join().expect("the audio writer does not panic")?;
         let rf_samples = rf_samples?;
-        let offsets = offset_sums.map(|sum| sum / blocks.max(1) as f64);
-        Ok((written, rf_samples, offsets, finisher.lost_shares()))
+        Ok((written, rf_samples, finisher.carrier_offsets(), finisher.lost_shares()))
     })?;
     let (sinks, peaks, frames) = written;
 
@@ -579,21 +603,23 @@ pub fn run(mut args: HifiDecodeArgs) -> Result<()> {
     if !args.normalize {
         tracing::info!("Peak level {:.2} %", peaks[0].max(peaks[1]) * 100.0);
     }
-    report_carriers(mode, offsets, lost);
+    report_carriers(system, offsets, lost);
     Ok(())
 }
 
 /// Report the carriers that are missing, the dropouts of the others and how
-/// far those sit from their nominal frequencies. `lost` is the share of the
-/// capture in which each carrier was lost, where that was looked for.
-fn report_carriers(mode: AudioMode, offsets: [f64; 2], lost: [Option<f64>; 2]) {
+/// far those sit from their nominal frequencies. `offsets` has the offset of
+/// each decoded channel's carrier in Hz; `lost` the share of the capture in
+/// which it was lost, where that was looked for.
+fn report_carriers(system: FmAudioSystem, offsets: [Option<f64>; 2], lost: [Option<f64>; 2]) {
     let mut used: Vec<(&str, f64)> = Vec::new();
     let mut dropouts: Vec<String> = Vec::new();
-    let decoded = [mode != AudioMode::Right, mode != AudioMode::Left];
-    for (channel, name) in ["first", "second"].into_iter().enumerate() {
-        if !decoded[channel] {
+    // A channel with a carrier per head is named for the channel.
+    let names = if system.carriers_per_head() { ["left", "right"] } else { ["first", "second"] };
+    for (channel, name) in names.into_iter().enumerate() {
+        let Some(offset) = offsets[channel] else {
             continue;
-        }
+        };
         let share = lost[channel].unwrap_or(0.0);
         if share >= MISSING_CARRIER_SHARE {
             tracing::warn!(
@@ -605,7 +631,7 @@ fn report_carriers(mode: AudioMode, offsets: [f64; 2], lost: [Option<f64>; 2]) {
         if share >= 0.0001 {
             dropouts.push(format!("{name} carrier {:.2} %", share * 100.0));
         }
-        used.push((name, offsets[channel]));
+        used.push((name, offset));
     }
     if !dropouts.is_empty() {
         tracing::info!("Dropouts: {} of the capture", dropouts.join(", "));
@@ -637,8 +663,6 @@ struct Job {
     samples: usize,
 }
 
-type Channels = [Option<Vec<f32>>; 2];
-
 /// Read `reader` to its end, or for `max_blocks` blocks, demodulating on
 /// `threads` threads, and hand the blocks to `sink` in stream order. Returns
 /// the RF samples in the stream when its end was reached.
@@ -647,13 +671,13 @@ fn demodulate_stream(
     spec: &HifiSpec,
     threads: usize,
     max_blocks: Option<u64>,
-    mut sink: impl FnMut(Channels) -> Result<()>,
+    mut sink: impl FnMut(Demodulated) -> Result<()>,
 ) -> Result<Option<u64>> {
     // The reader stays a block ahead of the demodulators and no further: a
     // block of RF is tens of megabytes.
     let (job_tx, job_rx) = sync_channel::<Job>(1);
     let job_rx = Arc::new(Mutex::new(job_rx));
-    let (done_tx, done_rx) = sync_channel::<(u64, Channels)>(threads);
+    let (done_tx, done_rx) = sync_channel::<(u64, Demodulated)>(threads);
     std::thread::scope(|scope| {
         let reading = scope.spawn(move || read_blocks(reader, spec, max_blocks, job_tx));
         for _ in 0..threads {
@@ -661,8 +685,8 @@ fn demodulate_stream(
             scope.spawn(move || loop {
                 let job = job_rx.lock().expect("no demodulator panics holding the queue").recv();
                 let Ok(job) = job else { break };
-                let channels = spec.demodulate(job.block, &job.rf, job.samples);
-                if done_tx.send((job.block, channels)).is_err() {
+                let demodulated = spec.demodulate(job.block, &job.rf, job.samples);
+                if done_tx.send((job.block, demodulated)).is_err() {
                     break;
                 }
             });
@@ -672,11 +696,11 @@ fn demodulate_stream(
         let mut waiting = BTreeMap::new();
         let mut next = 0u64;
         let mut result = Ok(());
-        'stream: for (block, channels) in &done_rx {
-            waiting.insert(block, channels);
-            while let Some(channels) = waiting.remove(&next) {
+        'stream: for (block, demodulated) in &done_rx {
+            waiting.insert(block, demodulated);
+            while let Some(demodulated) = waiting.remove(&next) {
                 next += 1;
-                result = sink(channels);
+                result = sink(demodulated);
                 if result.is_err() {
                     break 'stream;
                 }

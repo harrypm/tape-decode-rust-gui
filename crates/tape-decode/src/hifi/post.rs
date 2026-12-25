@@ -4,6 +4,7 @@
 //! Each carrier is expanded as it was compressed, before the mix. Each
 //! channel carries its filter and envelope state from block to block.
 
+use super::beta::BetaPlayback;
 use super::design::{FirstOrder, FirstOrderState};
 use super::spectral::SpectralGate;
 use super::AudioMode;
@@ -26,7 +27,8 @@ pub enum EnvelopeDetection {
 
 /// Emphasis and expansion of one FM audio system. Time constants are in
 /// seconds; every shelf is given by the time constants of its low and high
-/// corner.
+/// corner. Beta HiFi's equalisation and gains are fixed: of these only the
+/// two switches apply to it.
 #[derive(Clone, Copy, Debug)]
 pub struct CompanderParams {
     pub expander: bool,
@@ -71,6 +73,7 @@ impl CompanderParams {
                 nr_deemphasis_low_tau: 240e-6,
                 nr_deemphasis_high_tau: 56e-6,
             },
+            FmAudioSystem::BetaHifi => Self::standard(FmAudioSystem::VhsHifi),
             FmAudioSystem::Video8Afm => CompanderParams {
                 expander: true,
                 deemphasis: true,
@@ -166,6 +169,7 @@ pub struct PostProcessor {
     system: FmAudioSystem,
     mode: AudioMode,
     params: CompanderParams,
+    beta: Option<BetaPlayback>,
     dc_block: FirstOrder,
     deemphasis: FirstOrder,
     nr_deemphasis: FirstOrder,
@@ -201,6 +205,8 @@ impl PostProcessor {
             system,
             mode,
             params,
+            beta: (system == FmAudioSystem::BetaHifi)
+                .then(|| BetaPlayback::new(params.deemphasis, params.expander)),
             dc_block: FirstOrder::dc_block((-2.0 * std::f64::consts::PI * stage_corner / rate_hz).exp()),
             deemphasis: FirstOrder::low_shelf(params.deemphasis_low_tau, params.deemphasis_high_tau, rate_hz),
             nr_deemphasis: FirstOrder::low_shelf(
@@ -254,7 +260,11 @@ impl PostProcessor {
                         channel.nr_deemphasis.run(&self.nr_deemphasis, audio);
                     }
                 }
+                FmAudioSystem::BetaHifi => {}
             }
+        }
+        if let Some(beta) = &mut self.beta {
+            beta.process(left, right);
         }
 
         match self.mode {

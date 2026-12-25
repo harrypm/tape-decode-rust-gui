@@ -285,13 +285,16 @@ pub enum FmAudioSystem {
     /// Video8 and Hi8 AFM (IEC 60843-1): a main carrier, and a sub carrier
     /// holding the stereo difference.
     Video8Afm,
+    /// Beta HiFi (NTSC Betamax and SuperBeta): left and right carriers, a
+    /// pair of them per head.
+    BetaHifi,
 }
 
 impl FmAudioSystem {
     /// Peak deviation of each carrier, in Hz.
     pub fn deviations(self) -> [f64; 2] {
         match self {
-            FmAudioSystem::VhsHifi => [150e3, 150e3],
+            FmAudioSystem::VhsHifi | FmAudioSystem::BetaHifi => [150e3, 150e3],
             FmAudioSystem::Video8Afm => [100e3, 50e3],
         }
     }
@@ -302,6 +305,7 @@ impl FmAudioSystem {
         match self {
             FmAudioSystem::VhsHifi => [371_506.25, 371_506.25],
             FmAudioSystem::Video8Afm => [240e3, 75e3],
+            FmAudioSystem::BetaHifi => [196e3, 196e3],
         }
     }
 
@@ -310,9 +314,16 @@ impl FmAudioSystem {
     /// cannot.
     pub fn left_right_carriers(self) -> bool {
         match self {
-            FmAudioSystem::VhsHifi => true,
+            FmAudioSystem::VhsHifi | FmAudioSystem::BetaHifi => true,
             FmAudioSystem::Video8Afm => false,
         }
+    }
+
+    /// Whether each head records the channels on carriers of its own, so
+    /// that a channel's audio alternates between two carriers with the
+    /// heads.
+    pub fn carriers_per_head(self) -> bool {
+        self == FmAudioSystem::BetaHifi
     }
 }
 
