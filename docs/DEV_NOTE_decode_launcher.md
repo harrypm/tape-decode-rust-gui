@@ -10,11 +10,12 @@ and updated. User-facing behaviour is in the README ("Decode Launcher GUI").
 |---|---|---|
 | `decode.py` | Entry point / dispatcher: no args or a launcher alias opens the GUI, `--selftest` runs the self-test, anything else is passed to `tape-decode`. | no |
 | `decode_launcher.py` | The window: form, `ProfileSelector`, menu bar, command building, launching in a terminal, update-check UI. | yes |
+| `decode_hifi_gui.py` | The HiFi-Decode window: its controls, the `hifi-decode` command they make, running, pausing and stopping the decoder, the audio preview, the response plot. Also runs alone (`python3 decode_hifi_gui.py [capture]`). | yes |
 | `decode_detect.py` | Profile-name split/join, display labels and ordering for System / Format / Speed, field rate per system, file-name detection. | no |
 | `decode_runtime.py` | `tape-decode` binary resolution (bundle, microarch levels from the CPU's real level), Qt environment isolation, profile listing, composite-profile and FM audio probes, the auto MT distance model, available memory, FLAC STREAMINFO parsing. | no |
 | `decode_update.py` | GitHub latest-release query and version comparison (stdlib only). | no |
 | `decode_version.py` | `VERSION`; `"dev"` in the repo, overwritten by CI before packaging. | no |
-| `decode_selftest.py` | `--selftest`: Qt plugin load + isolation, bundled binary, CVBS and FM audio detection, file-name detection, update module import. CI runs it on every bundle. | yes |
+| `decode_selftest.py` | `--selftest`: Qt plugin load + isolation, bundled binary, CVBS and FM audio detection, file-name detection, update module import, the HiFi-Decode window. CI runs it on every bundle. | yes |
 
 Keep logic that can be tested without a display in the Qt-free modules. Every
 module the bundle imports must also be listed as a `--hidden-import` in all
@@ -151,6 +152,50 @@ which keeps the form's minimum width at the video form's.
   with an audio rate other than 48000, or with Measure carriers or Auto fine
   tune ticked: `hifi-decode` refuses those for Betamax HiFi.
 
+## HiFi-Decode window
+
+`decode_hifi_gui.py` is laid out like vhs-decode's HiFi-Decode GUI and runs
+`tape-decode hifi-decode`. The tool `tape-decode hifi-decode (HiFi-Decode
+window)` is a `ToolSpec` whose subcommand, `HIFI_WINDOW_TOOL`, is no
+command: `_launch_selected_tool` and **File → Open HiFi-Decode window** call
+`_open_hifi_window`, which keeps one window (`_hifi_window`) and hands it
+the form's capture unless it is decoding.
+
+- `FORMATS` holds each format's profiles, deviations and compander standard.
+  They must be `CompanderParams::standard` (`hifi/post.rs`) and
+  `FmAudioSystem::deviations` (`request.rs`); the carrier defaults are read
+  from the flattened profile. `hifi_arguments` makes the command from a
+  `HifiSettings` and passes only what differs from the format's standard.
+- `DecodeProcess` runs the decoder with `subprocess.Popen` and reader
+  threads rather than `QProcess`, because the window must be able to stop
+  reading. Every decode to a file is run with `--monitor`: standard output
+  is then the audio as a WAV stream (`WavStream`), whose frames are the
+  progress, and standard error the log (`clean_log_line`). Pause stops
+  reading the stream, which holds the decoder at its next write. Stop closes
+  standard input, on which `--stop-on-stdin-close` finishes the files; a
+  decoder still running 20 s later is killed.
+- The preview plays through `AudioOutput`, a `QAudioSink`, at 44100 Hz
+  (Betamax HiFi 48000 Hz), from a queue of at most two half-second blocks.
+  "Preview with decode" drops the oldest block when the decode outruns the
+  playback; "Preview real-time" and "Preview only" hold the decoder back
+  instead. A preview decodes without spectral noise reduction and fine
+  tuning, and "Preview only" decodes to `-` in stereo.
+- `PlotWindow` draws the shelf filters of `hifi/design.rs` with QPainter
+  (`low_shelf_db`, `high_shelf_db`).
+- Folding a section resizes the window (`resize_window`); its width is the
+  width of the layout with every section open, so nothing moves sideways.
+- Left out, because `hifi-decode` has nothing they would set: the Hilbert
+  demodulator choice, the resampler quality and the expander's low-pass.
+
+`scripts/dev/check_hifi_window.py` checks the standards against the Rust
+source, that no control is cut off, and the commands of the controls; with
+`--capture FILE` it also decodes through the window (Play, Pause, Stop and
+both previews, with a stand-in for the audio output):
+
+```bash
+QT_QPA_PLATFORM=offscreen python3 scripts/dev/check_hifi_window.py --capture VHS_NTSC_hifi_rf_10msps.flac
+```
+
 ## Screenshots
 
 The README screenshots in `docs/images/` are rendered, not captured:
@@ -162,7 +207,7 @@ python3 scripts/dev/render_launcher_screenshots.py --version 4.3.0
 It renders off-screen in the launcher's own dark theme (needs a built
 `tape-decode` for the profile list), and paints the open Format dropdown and
 Update menu onto the window image; the fourth image is the form with the
-`hifi-decode` tool selected. Re-run it after a visible form change and
+`hifi-decode` tool selected, the fifth the HiFi-Decode window. Re-run it after a visible form change and
 attach the images to the release.
 
 ## Build selection (x86-64 levels)

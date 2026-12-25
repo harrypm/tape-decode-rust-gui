@@ -371,6 +371,12 @@ Options:
       --threads <THREADS>
           Number of demodulating threads; defaults to the number of CPUs
 
+      --monitor
+          Also write the audio to standard output as 16-bit WAV while it is decoded, for listening to a decode as it runs. Needs an output file
+
+      --stop-on-stdin-close
+          End the decode when standard input closes, finishing the files with the audio decoded so far: how a program that runs the decode stops it early. Not with the capture on standard input
+
       --audio-mode <AUDIO_MODE>
           What the output channels carry. Defaults to the format's own: stereo for VHS and Betamax, mid-side for Video8 and Hi8. The carriers are mixed after their noise reduction is undone
 
@@ -555,7 +561,7 @@ Options:
 
 The repository includes a Qt6 launcher (`decode.py` + `decode_launcher.py`) modeled after the vhs-decode Decode Launcher and wired to `tape-decode`.
 
-The launcher defaults to guided `tape-decode decode` command creation, builds a `tape-decode hifi-decode` command from the same form, and can also run `list-profiles`, `compare`, and `write-profile` in a terminal. The **Terminal preview** line always shows the exact command that will run.
+The launcher defaults to guided `tape-decode decode` command creation, builds a `tape-decode hifi-decode` command from the same form, opens a HiFi-Decode window with dials, a preview, pause and stop for that decode, and can also run `list-profiles`, `compare`, and `write-profile` in a terminal. The **Terminal preview** line always shows the exact command that will run.
 
 ### Using the launcher
 
@@ -571,6 +577,10 @@ The launcher defaults to guided `tape-decode decode` command creation, builds a 
 
 > The **tape-decode hifi-decode (guided)** tool: `VHS_PAL_SP_Concert_Tape_07_hifi_rf_8-bit_10msps.flac` selected PAL / VHS, flac and 10 MHz from its name.
 
+<img width="600" alt="The HiFi-Decode window with its expander controls open" src="docs/images/launcher-hifi-window-dark.png" />
+
+> The **HiFi-Decode window** on the same capture, its expander controls open.
+
 - **Profile**: pick the tape with three linked dropdowns, **System** (PAL, NTSC, SECAM, MESECAM, PAL-M, N-Linha, 405-line, 819-line), **Format** (full names: VHS, S-VHS, Betamax (β), SuperBeta (β), Video8, Hi8, U-matic, Video 2000, Philips VCR, EIAJ Type I, 1" Type-B, 1" Type-C, 2" Quad, VHD (Video High Density), Composite Video (CVBS)) and **Speed** (SP, LP, EP / SLP, VP, ET, HiFi, U-matic low/high band). Each dropdown only offers what exists for the choices to its left; the resulting profile name is shown beside them.
 - **Use params JSON file** overrides parameters of the selected profile with a vhs-decode params JSON (`--params-file`), the same file vhs-decode's `--params_file` takes. See [Notes → Params JSON](#notes).
 - **Detect profile/format from file name** (on by default): choosing an input such as `VHS_NTSC_LP_Tape_02.flac`, `NTSC_βmax_HiFi.flac` or `PAL U-Matic SP 28.6msps.u8` sets the profile, the input format (from the extension) and the sample rate (from an `NNmsps` / `NNMHz` token). Parts the name leaves out are kept from the current selection, and a frequency you typed is never replaced.
@@ -580,7 +590,12 @@ The launcher defaults to guided `tape-decode decode` command creation, builds a 
 - Stock decode options: **IRE0 adjust** = Back porch + H-sync (`--ire0-adjust backporch,hsync`), **FM audio notch Q** = Profile default (no flag: Q 1 for Video8, Hi8 and NTSC Betamax Hi-Fi, off for the rest), **Detect chroma track phase** on, **sub-deemphasis** on.
 - **Composite Video (CVBS)** profiles decode a capture of the composite video signal itself. The form then shows the CVBS options, all off by default, in the places of the FM recording ones above: **Clamp + AGC** (`--clamp-agc`) with its **AGC gain factor** (`--agc-gain-factor`), **Fixed levels** (`--no-auto-sync`) and **Right-hand hsync** (`--right-hand-hsync`). See [Usage → Examples](#examples).
 - **Tool → tape-decode hifi-decode (guided)** decodes the capture's FM audio (VHS and S-VHS HiFi, Video8, Hi8 and Betamax HiFi) instead of its video. It uses the same input, profile, params JSON, frequency, input format and thread fields, and writes `<output base>_audio.flac`, or `.wav`. Its options take the places of the video decode's options in the form: audio mode, sample rate and file format, what to do with dropouts, spectral noise reduction, gain, normalize, measure carriers (`--bias-guess`), auto fine tune, head-switch interpolation, expander and de-emphasis. The remaining `hifi-decode` options (carrier frequencies, expander and de-emphasis time constants) go in **Extra arguments**. See [Usage → Examples](#examples).
-- **File** menu: open input, choose output, open params JSON, launch tbc-analyse, quit. **Update** menu: version, check for updates, check at startup, open the releases page.
+- **Tool → tape-decode hifi-decode (HiFi-Decode window)**, also **File → Open HiFi-Decode window**, opens a window laid out like vhs-decode's HiFi-Decode GUI that runs `tape-decode hifi-decode` from its own controls. It takes the capture chosen in the form and reads the format, TV standard, sample rate and input format from its name.
+  - Sections, folded until clicked: input options, format options (VHS, Video8/Hi8, Betamax (β); PAL or NTSC), carrier frequencies and deviations, the expander's and the de-emphasis's time constants on dials, noise reduction, dropout compensation and head switch interpolation, audio mode, sample rate, gain and threads. **Plot** draws the response of the expander's weighting and of the de-emphasis as the dials stand.
+  - **Play** decodes to the output file. **Preview** plays the audio while it decodes: to the file as well, in real time, or without writing a file. **Pause** holds the decode, **Stop** ends it and leaves a finished file of the audio decoded so far. The line under the buttons shows progress and speed, and the decoder's log is in the details of the finished notice.
+  - Betamax HiFi is NTSC only and decodes at 48000 Hz with its carriers, expander and de-emphasis fixed: those controls are greyed.
+  - The preview plays through Qt's audio output (`PyQt6.QtMultimedia`), which the release bundles carry. A source install needs that module (`python3-pyqt6.qtmultimedia` on Debian and Ubuntu; it is part of the `PyQt6` wheel); without it the window still decodes and says why it cannot preview. A preview stutters where the decode runs slower than real time, as Betamax HiFi at 40 MHz does on most machines.
+- **File** menu: open input, choose output, open params JSON, launch tbc-analyse, open the HiFi-Decode window, quit. **Update** menu: version, check for updates, check at startup, open the releases page.
 
 ### Run from source
 

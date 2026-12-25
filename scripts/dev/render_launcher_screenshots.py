@@ -6,7 +6,9 @@ docs/images/:
 - launcher-dark.png: a VHS NTSC LP capture detected from its file name;
 - launcher-format-dark.png: the Format dropdown open on βmax;
 - launcher-update-menu-dark.png: the Update menu open;
-- launcher-hifi-dark.png: the hifi-decode tool on a VHS PAL HiFi capture.
+- launcher-hifi-dark.png: the hifi-decode tool on a VHS PAL HiFi capture;
+- launcher-hifi-window-dark.png: the HiFi-Decode window on that capture, its
+  expander controls open.
 
 Open dropdowns and menus are separate windows, so they are painted onto the
 window image at their anchor. Needs a built tape-decode for the profile list.
@@ -103,7 +105,17 @@ window.tool_combo.setCurrentIndex(
 pump(2.0)
 window.grab().save(str(args.out / "launcher-hifi-dark.png"))
 
+window._open_hifi_window()
+hifi = window._hifi_window
+hifi.threads_spinbox.setValue(8)
+for section in hifi._sections:
+    if section.title.text().startswith("Expander Controls"):
+        section.set_collapsed(False)
+pump(1.0)
+hifi.grab().save(str(args.out / "launcher-hifi-window-dark.png"))
+hifi.close()
+
 print(
     f"wrote {args.out}/launcher-dark.png, launcher-format-dark.png, "
-    "launcher-update-menu-dark.png, launcher-hifi-dark.png"
+    "launcher-update-menu-dark.png, launcher-hifi-dark.png, launcher-hifi-window-dark.png"
 )
