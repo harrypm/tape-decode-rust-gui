@@ -745,6 +745,151 @@ fn apply_burst_lock(
     field.burst_lock = Some(burst_lock);
 }
 
+/// Locks the lines of a composite NTSC field to its color burst. The
+/// subcarrier turns half a cycle per line, so on the output grid of four
+/// samples per cycle the burst of every other line has the same phase, and
+/// that phase is the field's place in the four-field color sequence. Each
+/// line with a burst is moved to bring its burst onto the sample grid, the
+/// others by the field's median move, which takes the wander of the
+/// subcarrier against the sync out of the chroma. A field whose bursts are
+/// too weak or too scattered to tell its phase is left on its sync.
+fn lock_composite_burst(field: &mut DecodedField, spec: &DecoderSpec) {
+    // The vertical interval's lines, up to 9, carry no burst.
+    const FIRST_BURST_LINE: usize = 10;
+    // Least burst amplitude for a field to be locked to it, a quarter of
+    // the nominal 20 IRE.
+    const MIN_BURST_IRE: f32 = 5.0;
+    // A burst this far below the field's median is blanked.
+    const RELIABLE_AMPLITUDE_RATIO: f32 = 0.5;
+    // Least mean resultant length of the lines' burst phasors for them to
+    // share a phase.
+    const MIN_COHERENCE: f32 = 0.5;
+    // Where the burst sits against the output's samples, which fall on the
+    // I and Q axes: 33 degrees off them.
+    const BURST_GRID_DEGREES: f32 = 33.0;
+
+    let (burst_start, burst_end) = spec.burst_area;
+    let outlinelen = field.outlinelen;
+    let picture = downscale_raw_vec(
+        field,
+        &spec.sinc_lut,
+        false,
+        0.0,
+        Some(burst_end),
+    );
+    // The line locations move below, so the picture's resample measures the
+    // field anew.
+    field.wow_analysis = None;
+    // Each line's burst phase in degrees against a subcarrier whose cosine
+    // peaks on the line's first sample, less the half cycle of every other
+    // line, and its amplitude.
+    let bursts: Vec<(usize, f32, f32)> = field
+        .output_lines()
+        .filter(|&line| line >= FIRST_BURST_LINE)
+        .map(|line| {
+            let row = field.output_row(line);
+            let line_start = row * outlinelen;
+            let burst = &picture[line_start + burst_start..line_start + burst_end];
+            let dc = burst.iter().sum::<f32>() / burst.len() as f32;
+            let (mut i, mut q) = (0.0f32, 0.0f32);
+            for (index, &sample) in burst.iter().enumerate() {
+                let centred = sample - dc;
+                match (burst_start + index) % 4 {
+                    0 => i += centred,
+                    1 => q += centred,
+                    2 => i -= centred,
+                    _ => q -= centred,
+                }
+            }
+            let phase =
+                q.atan2(i).to_degrees() - 180.0 * (row % 2) as f32 - BURST_GRID_DEGREES;
+            (line, phase, 2.0 * i.hypot(q) / burst.len() as f32)
+        })
+        .collect();
+
+    let mut amplitudes: Vec<f32> = bursts.iter().map(|&(_, _, amplitude)| amplitude).collect();
+    let median_amplitude = median_from_values(&mut amplitudes);
+    if !(median_amplitude >= MIN_BURST_IRE * field.levels.hz_ire) {
+        return;
+    }
+    let reliable: Vec<(usize, f32)> = bursts
+        .iter()
+        .filter(|&&(_, _, amplitude)| amplitude >= median_amplitude * RELIABLE_AMPLITUDE_RATIO)
+        .map(|&(line, phase, _)| (line, phase))
+        .collect();
+    let (cos, sin) = reliable
+        .iter()
+        .fold((0.0f32, 0.0f32), |(cos, sin), &(_, phase)| {
+            let (phase_sin, phase_cos) = phase.to_radians().sin_cos();
+            (cos + phase_cos, sin + phase_sin)
+        });
+    if cos.hypot(sin) < MIN_COHERENCE * reliable.len() as f32 {
+        return;
+    }
+    // The bursts of the field's even output rows lie nearer 0 than 180
+    // degrees.
+    let inverted = cos > 0.0;
+    let target = if inverted { 0.0 } else { 180.0 };
+    let wrap = |degrees: f32| (degrees + 180.0).rem_euclid(360.0) - 180.0;
+    // How far each line's burst is ahead of the grid, in degrees. The middle
+    // line takes the turn nearest the field's mean, and every other line the
+    // turn nearest its neighbour towards the middle, so a subcarrier that
+    // wanders more than a quarter cycle across the field is followed rather
+    // than met on the opposite phase.
+    let mean = wrap(sin.atan2(cos).to_degrees() - target);
+    let mut degrees: Vec<f32> = reliable
+        .iter()
+        .map(|&(_, phase)| wrap(phase - target))
+        .collect();
+    let middle = degrees.len() / 2;
+    degrees[middle] = mean + wrap(degrees[middle] - mean);
+    for index in middle + 1..degrees.len() {
+        degrees[index] = degrees[index - 1] + wrap(degrees[index] - degrees[index - 1]);
+    }
+    for index in (0..middle).rev() {
+        degrees[index] = degrees[index + 1] + wrap(degrees[index] - degrees[index + 1]);
+    }
+    // The same in output samples, of which a cycle has four.
+    let ahead: Vec<(usize, f32)> = reliable
+        .iter()
+        .zip(degrees)
+        .map(|(&(line, _), degrees)| (line, degrees / 90.0))
+        .collect();
+    let median_ahead = median_from_values(
+        &mut ahead
+            .iter()
+            .map(|&(_, samples)| samples)
+            .collect::<Vec<_>>(),
+    );
+
+    let linelocs = field
+        .linelocs
+        .as_mut()
+        .expect("a valid field has line locations");
+    let mut moves = vec![f64::from(median_ahead); linelocs.len()];
+    for &(line, samples) in &ahead {
+        moves[line] = f64::from(samples);
+    }
+    let last = linelocs.len() - 1;
+    let line_lengths: Vec<f64> = (0..linelocs.len())
+        .map(|line| {
+            let line = line.min(last - 1);
+            linelocs[line + 1] - linelocs[line]
+        })
+        .collect();
+    for ((location, samples), line_length) in linelocs.iter_mut().zip(moves).zip(line_lengths) {
+        *location += samples * line_length / outlinelen as f64;
+    }
+
+    let first_field = field.is_first_field.unwrap_or(false);
+    field.field_phase_id = Some(match (first_field, inverted) {
+        (true, true) => 1,
+        (false, false) => 2,
+        (true, false) => 3,
+        (false, true) => 4,
+    });
+}
+
 /// Where the next field is read from.
 enum NextField {
     /// A position in this field's buffer.
@@ -911,6 +1056,9 @@ pub(crate) fn predecode_field_from_rawdecode(
                     for value in pending_field.linelocs.iter_mut().flatten() {
                         *value += shift;
                     }
+                }
+                if spec.composite_burst_lock {
+                    lock_composite_burst(&mut pending_field, spec);
                 }
                 NextField::At(nextfield)
             }

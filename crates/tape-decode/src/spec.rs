@@ -189,6 +189,9 @@ pub struct DecoderSpec {
     pub(crate) rf_detect_chroma_track_phase: bool,
     pub(crate) rf_enable_color_killer: bool,
     pub(crate) rf_disable_burst_hsync: bool,
+    /// Lock the lines of a baseband NTSC capture to the color burst in its
+    /// composite signal.
+    pub(crate) composite_burst_lock: bool,
     pub(crate) rf_disable_phase_correction: bool,
     pub(crate) rf_secam_carrier_servo: bool,
     pub(crate) secam_lo_trim: Option<f64>,
@@ -985,6 +988,9 @@ impl DecoderSpec {
             rf_detect_chroma_track_phase: request.rf_detect_chroma_track_phase,
             rf_enable_color_killer: request.rf_enable_color_killer,
             rf_disable_burst_hsync,
+            composite_burst_lock: baseband
+                && sys_params.color_system == ColorSystem::Ntsc
+                && !rf_disable_burst_hsync,
             rf_disable_phase_correction: request.rf_disable_phase_correction,
             rf_secam_carrier_servo,
             secam_lo_trim: request.secam_lo_trim,
