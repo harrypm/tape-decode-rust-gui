@@ -11,10 +11,10 @@ and updated. User-facing behaviour is in the README ("Decode Launcher GUI").
 | `decode.py` | Entry point / dispatcher: no args or a launcher alias opens the GUI, `--selftest` runs the self-test, anything else is passed to `tape-decode`. | no |
 | `decode_launcher.py` | The window: form, `ProfileSelector`, menu bar, command building, launching in a terminal, update-check UI. | yes |
 | `decode_detect.py` | Profile-name split/join, display labels and ordering for System / Format / Speed, field rate per system, file-name detection. | no |
-| `decode_runtime.py` | `tape-decode` binary resolution (bundle, microarch levels from the CPU's real level), Qt environment isolation, profile listing, composite-profile probe, the auto MT distance model, available memory, FLAC STREAMINFO parsing. | no |
+| `decode_runtime.py` | `tape-decode` binary resolution (bundle, microarch levels from the CPU's real level), Qt environment isolation, profile listing, composite-profile and FM audio probes, the auto MT distance model, available memory, FLAC STREAMINFO parsing. | no |
 | `decode_update.py` | GitHub latest-release query and version comparison (stdlib only). | no |
 | `decode_version.py` | `VERSION`; `"dev"` in the repo, overwritten by CI before packaging. | no |
-| `decode_selftest.py` | `--selftest`: Qt plugin load + isolation, bundled binary, CVBS detection, file-name detection, update module import. CI runs it on every bundle. | yes |
+| `decode_selftest.py` | `--selftest`: Qt plugin load + isolation, bundled binary, CVBS and FM audio detection, file-name detection, update module import. CI runs it on every bundle. | yes |
 
 Keep logic that can be tested without a display in the Qt-free modules. Every
 module the bundle imports must also be listed as a `--hidden-import` in all
@@ -102,7 +102,8 @@ The form must not move while it is used. The rules that keep it still:
   checkbox's tooltip while it is forced off.
 - Alternatives share one slot through a `QStackedWidget` with a fixed vertical
   policy instead of hiding and showing rows (blank ⇄ params JSON path,
-  blank ⇄ Params JSON… button).
+  blank ⇄ Params JSON… button, and the options of a tape profile, a CVBS
+  profile and `hifi-decode` in `option_stacks`).
 - The profile selector has no captions: the three dropdowns (tooltips name
   them) and the resolved profile name share one row; captions beside the
   boxes would push the minimum window width past 1000 px. System and Speed
@@ -119,7 +120,34 @@ QT_QPA_PLATFORM=offscreen python3 scripts/dev/check_launcher_layout.py
 ```
 
 It drives the selections that change labels and choices and fails if any
-widget's position or size changes.
+widget's position or size changes. It also builds a `hifi-decode` command
+from the form and compares it with the expected arguments.
+
+## hifi-decode tool
+
+`tape-decode hifi-decode (guided)` is a second guided `ToolSpec`. It shares
+the capture, profile, params JSON, frequency, input format, thread, overwrite
+and debug fields with the video decode (`guided` in `_refresh_tool_state`)
+and has options of its own: the last page of every place in
+`option_stacks`, whose earlier pages hold the video decode's options (a
+tape page and, in four places, a CVBS page; a blank one beside the detect
+checkbox). `_refresh_tool_state` turns every place to the page of the
+selected tool and profile. The HiFi captions carry no flags (the tooltips
+name them) and the HiFi dropdowns have a short minimum contents length,
+which keeps the form's minimum width at the video form's.
+
+`_build_hifi_args` builds the command:
+
+- The output is the output base with `_audio` and the chosen container's
+  extension (`_derive_hifi_output`), so the default base, the capture's name
+  without its extension, never names the capture itself. A base that already
+  ends in `.flac` or `.wav` only has its extension set.
+- Only options that differ from the `hifi-decode` defaults are passed.
+  Threads 0 (serial for the video decode) is passed as 1.
+- `decode_runtime.flattened_fm_audio_system` reads the profile's
+  `fm_audio_channels.system` from the flattened profile the composite check
+  already fetches. A profile without FM audio that `hifi-decode` decodes is
+  refused when launching, not in the preview.
 
 ## Screenshots
 
@@ -131,7 +159,8 @@ python3 scripts/dev/render_launcher_screenshots.py --version 4.3.0
 
 It renders off-screen in the launcher's own dark theme (needs a built
 `tape-decode` for the profile list), and paints the open Format dropdown and
-Update menu onto the window image. Re-run it after a visible form change and
+Update menu onto the window image; the fourth image is the form with the
+`hifi-decode` tool selected. Re-run it after a visible form change and
 attach the images to the release.
 
 ## Build selection (x86-64 levels)

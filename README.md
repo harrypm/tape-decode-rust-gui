@@ -2,6 +2,8 @@
 
 A FM RF --> 4fsc .tbc (CVBS/S-Video) decoder for analog videotape tape formats, written in Rust. Ported from the [vhs-decode](https://github.com/oyvindln/vhs-decode) project, with a cut off at commit [6cfd37b5](https://github.com/oyvindln/vhs-decode/commit/6cfd37b5b910a17b4cc89f88cbb117a0560a4d70).
 
+It also decodes the FM audio of VHS HiFi, Video8 and Hi8 captures to FLAC or WAV (`tape-decode hifi-decode`), ported from vhs-decode's HiFi-Decode at commit [15e480ac](https://github.com/oyvindln/vhs-decode/commit/15e480ac).
+
 Workflow Example
 
 VCR --> ADC --> MISRC GUI --> FLAC FM RF Files --> Tape Decode --> TBC-Tools --> FFV1 Video Files
@@ -63,6 +65,7 @@ Usage: tape-decode <COMMAND>
 
 Commands:
   decode         Decode an RF capture
+  hifi-decode    Decode the FM audio (VHS HiFi, Video8 and Hi8 AFM) of an RF capture to an audio file
   write-profile  Flatten a named profile and write it to a JSON file
   list-profiles  List the names of all embedded profiles
   compare        Compare two decode outputs
@@ -319,6 +322,166 @@ Options:
           Print help (see a summary with '-h')
 ```
 
+`hifi-decode` (`tape-decode hifi-decode --help`):
+
+```text
+Decode the FM audio (VHS HiFi, Video8 and Hi8 AFM) of an RF capture to an audio file
+
+Usage: tape-decode hifi-decode [OPTIONS] <--profile <PROFILE>|--profile-file <PROFILE_FILE>> <INFILE> <OUTFILE>
+
+Arguments:
+  <INFILE>
+          Input RF capture file, or `-` to read from standard input
+
+  <OUTFILE>
+          Output audio file: 16-bit WAV when it ends in `.wav` or is `-` (standard output), 24-bit FLAC otherwise. The dual mono modes write `_channel_1` and `_channel_2` files
+
+Options:
+      --profile <PROFILE>
+          Profile name: the tape format and TV system of the recording
+
+      --profile-file <PROFILE_FILE>
+          Path to a profile to load instead of an embedded profile
+
+      --params-file <JSON>
+          vhs-decode params JSON overriding the profile: `sys_params` and `rf_params` objects keyed by vhs-decode parameter names
+
+      --frequency <FREQUENCY>
+          Input RF sample rate in MHz; Hz, kHz, MHz, M, and k suffixes are accepted. Defaults to the rate in a FLAC input's header, else 40 MHz
+
+      --input-format <INPUT_FORMAT>
+          Input format
+
+          Possible values:
+          - u8:    Unsigned 8-bit samples
+          - s8:    Signed 8-bit samples
+          - s16le: Signed little-endian 16-bit samples
+          - u16le: Unsigned little-endian 16-bit samples
+          - f32le: Little-endian 32-bit float samples
+          - flac:  Mono FLAC stream (decoded to its native bit depth)
+
+          [default: u8]
+
+      --overwrite
+          Allow overwriting outputs
+
+      --debug
+          Enable debug-level logging unless RUST_LOG supplies an explicit filter
+
+      --threads <THREADS>
+          Number of demodulating threads; defaults to the number of CPUs
+
+      --audio-mode <AUDIO_MODE>
+          What the output channels carry. Defaults to the format's own: stereo for VHS, mid-side for Video8 and Hi8
+
+          Possible values:
+          - stereo:             The two carriers as left and right
+          - mid-side:           The carriers hold the sum and the difference of left and right
+          - dual-mono:          The two carriers as separate mono files
+          - dual-mono-mid-side: Sum and difference of the carriers as separate mono files
+          - left:               The first carrier only, on both channels
+          - right:              The second carrier only, on both channels
+          - sum:                The mix of both carriers on both channels
+
+      --audio-rate <AUDIO_RATE>
+          Output sample rate in Hz
+
+          [default: 48000]
+
+      --gain <GAIN>
+          Factor on the output level
+
+          [default: 1]
+
+      --normalize
+          Raise the finished audio so its peak sits at full scale. The audio is kept in a temporary file beside the output until the peak is known
+
+      --bias-guess
+          Measure the carrier frequencies over the capture's first ten seconds and decode around them. Needs an input that can be read twice
+
+      --auto-fine-tune
+          Centre each half second's carrier filters on the carriers measured in it
+
+      --left-carrier <FREQUENCY>
+          Centre frequency of the first carrier in MHz, replacing the profile's
+
+      --right-carrier <FREQUENCY>
+          Centre frequency of the second carrier in MHz, replacing the profile's
+
+      --left-deviation <FREQUENCY>
+          Peak deviation of the first carrier in MHz, replacing the format's
+
+      --right-deviation <FREQUENCY>
+          Peak deviation of the second carrier in MHz, replacing the format's
+
+      --no-head-switch-interpolation
+          Leave the head-switch pulses in the audio
+
+      --dropout-compensation <DROPOUT_COMPENSATION>
+          What to do where a carrier is lost
+
+          Possible values:
+          - full: Fill a VHS dropout from the other channel, or mute it where both are lost. Video8 and Hi8 dropouts are muted: a lost difference carrier leaves mono
+          - mute: Always mute dropouts
+          - off:  Leave dropouts as they are
+
+          [default: full]
+
+      --spectral-nr <AMOUNT>
+          Amount of broadband spectral noise reduction, from 0 (off) to 1
+
+          [default: 0]
+
+      --no-expander
+          Leave the audio compressed: skip the noise reduction's expander
+
+      --expander-gain <DB>
+          Gain after expansion in dB. Defaults to the format's: 30 for VHS, 6 for Video8 and Hi8
+
+      --expander-ratio <RATIO>
+          Expansion ratio. Defaults to 2
+
+      --expander-detection <EXPANDER_DETECTION>
+          How the expander measures the level. Defaults to peak
+
+          Possible values:
+          - peak: Peak detection, as the tape standards specify
+          - rms:  RMS detection, as some decks use
+
+      --expander-attack <SECONDS>
+          Attack time constant of the expander in seconds
+
+      --expander-hold <SECONDS>
+          Time the expander holds its level before releasing, in seconds
+
+      --expander-release <SECONDS>
+          Release time constant of the expander in seconds
+
+      --expander-weighting-low-tau <SECONDS>
+          Low corner of the expander's weighting shelf, as a time constant in seconds
+
+      --expander-weighting-high-tau <SECONDS>
+          High corner of the expander's weighting shelf, as a time constant in seconds
+
+      --no-deemphasis
+          Leave the audio emphasised: skip both de-emphasis stages
+
+      --deemphasis-low-tau <SECONDS>
+          Low corner of the FM de-emphasis shelf, as a time constant in seconds
+
+      --deemphasis-high-tau <SECONDS>
+          High corner of the FM de-emphasis shelf, as a time constant in seconds
+
+      --nr-deemphasis-low-tau <SECONDS>
+          Low corner of the noise reduction's de-emphasis shelf, as a time constant in seconds
+
+      --nr-deemphasis-high-tau <SECONDS>
+          High corner of the noise reduction's de-emphasis shelf, as a time constant in seconds
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
 `write-profile` (`tape-decode write-profile --help`):
 
 ```text
@@ -392,7 +555,7 @@ Options:
 
 The repository includes a Qt6 launcher (`decode.py` + `decode_launcher.py`) modeled after the vhs-decode Decode Launcher and wired to `tape-decode`.
 
-The launcher defaults to guided `tape-decode decode` command creation and can also run `list-profiles`, `compare`, and `write-profile` in a terminal. The **Terminal preview** line always shows the exact command that will run.
+The launcher defaults to guided `tape-decode decode` command creation, builds a `tape-decode hifi-decode` command from the same form, and can also run `list-profiles`, `compare`, and `write-profile` in a terminal. The **Terminal preview** line always shows the exact command that will run.
 
 ### Using the launcher
 
@@ -404,6 +567,10 @@ The launcher defaults to guided `tape-decode decode` command creation and can al
 
 > The Update menu.
 
+<img width="600" alt="The hifi-decode tool with its HiFi options" src="docs/images/launcher-hifi-dark.png" />
+
+> The **tape-decode hifi-decode (guided)** tool: `VHS_PAL_SP_Concert_Tape_07_hifi_rf_8-bit_10msps.flac` selected PAL / VHS, flac and 10 MHz from its name.
+
 - **Profile**: pick the tape with three linked dropdowns, **System** (PAL, NTSC, SECAM, MESECAM, PAL-M, N-Linha, 405-line, 819-line), **Format** (full names: VHS, S-VHS, Betamax (β), SuperBeta (β), Video8, Hi8, U-matic, Video 2000, Philips VCR, EIAJ Type I, 1" Type-B, 1" Type-C, 2" Quad, VHD (Video High Density), Composite Video (CVBS)) and **Speed** (SP, LP, EP / SLP, VP, ET, HiFi, U-matic low/high band). Each dropdown only offers what exists for the choices to its left; the resulting profile name is shown beside them.
 - **Use params JSON file** overrides parameters of the selected profile with a vhs-decode params JSON (`--params-file`), the same file vhs-decode's `--params_file` takes. See [Notes → Params JSON](#notes).
 - **Detect profile/format from file name** (on by default): choosing an input such as `VHS_NTSC_LP_Tape_02.flac`, `NTSC_βmax_HiFi.flac` or `PAL U-Matic SP 28.6msps.u8` sets the profile, the input format (from the extension) and the sample rate (from an `NNmsps` / `NNMHz` token). Parts the name leaves out are kept from the current selection, and a frequency you typed is never replaced.
@@ -412,6 +579,7 @@ The launcher defaults to guided `tape-decode decode` command creation and can al
 - **Threads** defaults to the number of physical CPU cores, counting each hyper-threaded core once: on an 18-core / 36-thread i9-7980XE decoding PAL Hi8 for 75 s, 18 threads wrote about 5 % more output than 29 or 36 threads did.
 - Stock decode options: **IRE0 adjust** = Back porch + H-sync (`--ire0-adjust backporch,hsync`), **FM audio notch Q** = Profile default (no flag: Q 1 for Video8, Hi8 and NTSC Betamax Hi-Fi, off for the rest), **Detect chroma track phase** on, **sub-deemphasis** on.
 - **Composite Video (CVBS)** profiles decode a capture of the composite video signal itself. The form then shows the CVBS options, all off by default, in the places of the FM recording ones above: **Clamp + AGC** (`--clamp-agc`) with its **AGC gain factor** (`--agc-gain-factor`), **Fixed levels** (`--no-auto-sync`) and **Right-hand hsync** (`--right-hand-hsync`). See [Usage → Examples](#examples).
+- **Tool → tape-decode hifi-decode (guided)** decodes the capture's FM audio (VHS and S-VHS HiFi, Video8 and Hi8) instead of its video. It uses the same input, profile, params JSON, frequency, input format and thread fields, and writes `<output base>_audio.flac`, or `.wav`. Its options take the places of the video decode's options in the form: audio mode, sample rate and file format, what to do with dropouts, spectral noise reduction, gain, normalize, measure carriers (`--bias-guess`), auto fine tune, head-switch interpolation, expander and de-emphasis. The remaining `hifi-decode` options (carrier frequencies, expander and de-emphasis time constants) go in **Extra arguments**. See [Usage → Examples](#examples).
 - **File** menu: open input, choose output, open params JSON, launch tbc-analyse, quit. **Update** menu: version, check for updates, check at startup, open the releases page.
 
 ### Run from source
@@ -570,6 +738,29 @@ tape-decode decode \
 - The sidecar's black and white are the standard levels (`--level-adjust` defaults to 0 here, 0.1 on tape profiles).
 - The luma band is limited to the video bandwidth before the 4fsc resample (`video_lpf_freq`: 12 MHz for 525-line, 14 MHz for 625-line, half of which is the -6 dB point), which keeps noise above the output's Nyquist frequency from folding into the picture.
 - `--nldeemp` and `--subdeemp` are refused. `MPAL_CVBS` has been tested on hacktv-generated PAL-M only, not yet on a hardware capture.
+
+**FM audio (VHS HiFi, Video8 and Hi8)**
+
+`hifi-decode` decodes the FM audio the video heads recorded, the port of vhs-decode's `hifi-decode`: VHS and S-VHS HiFi, and Video8 and Hi8 AFM (Betamax HiFi is not decoded). It takes the profiles, input formats and `--frequency` of `decode`, from a capture of the HiFi RF alone or of the video and HiFi RF together; the profile gives the carrier frequencies and the format its deviation, emphasis and noise reduction.
+
+```bash
+tape-decode hifi-decode \
+  --profile PAL_VHS \
+  --input-format flac \
+  --frequency 10 \
+  hifi_rf_capture.flac \
+  audio.flac
+```
+
+- The output is 24-bit FLAC, or 16-bit WAV when its name ends in `.wav`, at 48 kHz unless `--audio-rate` sets another rate. It starts at the capture's first sample and runs for the capture's length, with no padding at either end.
+- `--audio-mode` is `stereo` for VHS, whose carriers are left and right, and `mid-side` for Video8 and Hi8, whose carriers are the sum and the difference of left and right. `left`, `right` and `sum` give mono from one carrier or both; `dual-mono` and `dual-mono-mid-side` write two mono files, `_channel_1` and `_channel_2`.
+- Head-switch interpolation, dropout compensation, de-emphasis and the noise reduction's expander are on; `--no-head-switch-interpolation`, `--dropout-compensation off`, `--no-deemphasis` and `--no-expander` turn each off. `--spectral-nr 0.5` adds broadband spectral noise reduction, which is off by default.
+- Where a carrier is lost, VHS audio is filled from the other channel and muted where both are lost. Video8 and Hi8 audio is muted there: a mono Video8 recording has no difference carrier, and comes out as mono on both channels.
+- The decode ends with a report: the peak level, each carrier's distance from its nominal frequency, the share of the capture with dropouts, and any carrier missing from half the capture or more (`No second carrier in 100.0 % of the capture`). A capture that decodes to silence has no FM audio carrier, or the profile or the sample rate is wrong.
+- For a deck or a recording off the nominal carriers, `--bias-guess` measures them over the first ten seconds and decodes around those, and `--auto-fine-tune` centres the filters on the carriers of every half second (about twice the decoding time). `--left-carrier` and `--right-carrier` set them by hand.
+- `--normalize` raises the finished audio to full scale; `--gain` is a plain factor on the level.
+- `-` reads the capture from standard input (not with `--bias-guess`, which reads it twice) and `-` as the output writes WAV to standard output.
+- The carrier filters lean on fused multiply-add: an x86-64-v3 or v4 build, which the launcher's Auto picks where the CPU has them, or a `target-cpu=native` build as above, runs many times faster than the x86-64 baseline build. The output is the same from all of them.
 
 **Livestream 40 MHz PAL VHS from `/dev/cxadc0`**
 

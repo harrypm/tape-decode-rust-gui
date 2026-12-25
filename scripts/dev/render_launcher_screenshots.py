@@ -5,7 +5,8 @@ Renders off-screen with the launcher's own Fusion dark theme into
 docs/images/:
 - launcher-dark.png: a VHS NTSC LP capture detected from its file name;
 - launcher-format-dark.png: the Format dropdown open on βmax;
-- launcher-update-menu-dark.png: the Update menu open.
+- launcher-update-menu-dark.png: the Update menu open;
+- launcher-hifi-dark.png: the hifi-decode tool on a VHS PAL HiFi capture.
 
 Open dropdowns and menus are separate windows, so they are painted onto the
 window image at their anchor. Needs a built tape-decode for the profile list.
@@ -95,4 +96,14 @@ image = with_popup(menu, bar.mapTo(window, corner))
 menu.hide()
 image.save(str(args.out / "launcher-update-menu-dark.png"))
 
-print(f"wrote {args.out}/launcher-dark.png, launcher-format-dark.png, launcher-update-menu-dark.png")
+window.input_edit.setText("/captures/VHS_PAL_SP_Concert_Tape_07_hifi_rf_8-bit_10msps.flac")
+window.tool_combo.setCurrentIndex(
+    [tool.subcommand for tool in decode_launcher.TOOLS].index("hifi-decode")
+)
+pump(2.0)
+window.grab().save(str(args.out / "launcher-hifi-dark.png"))
+
+print(
+    f"wrote {args.out}/launcher-dark.png, launcher-format-dark.png, "
+    "launcher-update-menu-dark.png, launcher-hifi-dark.png"
+)
