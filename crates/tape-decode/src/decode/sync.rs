@@ -271,6 +271,17 @@ fn measure_vblank_sections(
         last_pulse = i as isize;
     }
 
+    // An interval runs from its first equalizing pulse to its last. Found
+    // the other way round, the two are not one interval's, and which of the
+    // spacings measured at them is the field's is not known.
+    for (group, field_group) in [(0, 0), (4, 2)] {
+        let (first, last) = (vblank_pulses[group], vblank_pulses[3 + group]);
+        if first != -1.0 && last != -1.0 && last <= first {
+            field_order_lengths[field_group] = -1.0;
+            field_order_lengths[1 + field_group] = -1.0;
+        }
+    }
+
     (vblank_pulses, field_order_lengths)
 }
 
