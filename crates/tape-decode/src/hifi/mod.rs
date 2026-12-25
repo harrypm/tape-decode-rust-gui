@@ -2,11 +2,12 @@
 //! the video heads (VHS HiFi, Video8 AFM), from the RF capture to audio.
 //!
 //! The decode runs in three steps. [`HifiSpec::demodulate`] turns a block of
-//! RF into both channels' audio at [`INTERMEDIATE_RATE`]; it keeps no state,
+//! RF into both carriers' audio at [`INTERMEDIATE_RATE`]; it keeps no state,
 //! so blocks demodulate in any order and in parallel. A [`Finisher`] joins
 //! the blocks in stream order, compensates dropouts, removes the head-switch
 //! pulses and resamples to the output rate. A [`PostProcessor`] then undoes
-//! the recorder's emphasis and compression.
+//! the recorder's emphasis and compression and mixes the carriers into the
+//! output channels.
 
 mod design;
 mod dropout;
@@ -50,7 +51,8 @@ const OUTPUT_PASS: f64 = 0.913;
 /// Furthest automatic fine tuning moves a carrier from its nominal frequency.
 const FINE_TUNE_LIMIT_HZ: f64 = 10_000.0;
 
-/// What the two output channels carry.
+/// What the two output channels carry. The carriers are mixed once each is
+/// post-processed: a recorder compresses what it puts on a carrier.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AudioMode {
     /// The two carriers as left and right.
@@ -359,8 +361,9 @@ impl HifiSpec {
 
     /// Finish output frames `[first, first + frames)` from the intermediate
     /// audio over [`Self::audio_span`]: dropouts, head switches, the output
-    /// rate, the channel mix and the gain. With the frames come the samples
-    /// of each carrier, of those between the context, that were lost.
+    /// rate and the gain. A mode that decodes one carrier has it on both
+    /// channels. With the frames come the samples of each carrier, of those
+    /// between the context, that were lost.
     fn finish(
         &self,
         first: u64,
@@ -393,20 +396,10 @@ impl HifiSpec {
             })
         });
 
-        let half = |a: &[f32], b: &[f32], sign: f32| -> Vec<f32> {
-            a.iter().zip(b).map(|(&a, &b)| (a + sign * b) * 0.5).collect()
-        };
-        let [left, right] = match (self.request.mode, resampled) {
-            (AudioMode::Stereo | AudioMode::DualMono, [Some(left), Some(right)]) => [left, right],
-            (AudioMode::MidSide | AudioMode::DualMonoMidSide, [Some(left), Some(right)]) => {
-                [half(&left, &right, 1.0), half(&left, &right, -1.0)]
-            }
-            (AudioMode::Sum, [Some(left), Some(right)]) => {
-                let sum = half(&left, &right, 1.0);
-                [sum.clone(), sum]
-            }
-            (AudioMode::Left, [Some(only), None]) | (AudioMode::Right, [None, Some(only)]) => [only.clone(), only],
-            _ => unreachable!("the audio mode decides which carriers are decoded"),
+        let [left, right] = match resampled {
+            [Some(left), Some(right)] => [left, right],
+            [Some(only), None] | [None, Some(only)] => [only.clone(), only],
+            [None, None] => unreachable!("every audio mode decodes a carrier"),
         };
         let gain = self.request.gain;
         let finished = [left, right].map(|mut audio| {
@@ -491,8 +484,8 @@ impl<'a> Finisher<'a> {
         self.totals = Some((total, self.spec.output_frames(rf_samples)));
     }
 
-    /// The next finished output block, left and right, or `None` while it
-    /// waits for more of the stream or once the stream is finished.
+    /// The next finished output block, a channel's carrier each, or `None`
+    /// while it waits for more of the stream or once the stream is finished.
     pub fn next_block(&mut self) -> Option<[Vec<f32>; 2]> {
         let frames = match self.totals {
             Some((total, frames)) if total > 0 => {
@@ -664,10 +657,11 @@ mod tests {
         let close = |got: [f64; 2], expected: [f64; 2]| {
             assert!((got[0] - expected[0]).abs() < 2e-3 && (got[1] - expected[1]).abs() < 2e-3, "{got:?}");
         };
-        close(level(AudioMode::MidSide), [0.375, 0.125]);
+        // The carriers leave as they are; a mode of one carrier has it twice.
+        close(level(AudioMode::Stereo), [0.5, 0.25]);
+        close(level(AudioMode::MidSide), [0.5, 0.25]);
         close(level(AudioMode::Left), [0.5, 0.5]);
         close(level(AudioMode::Right), [0.25, 0.25]);
-        close(level(AudioMode::Sum), [0.375, 0.375]);
     }
 
     #[test]
@@ -694,12 +688,12 @@ mod tests {
         assert!(lost[0].unwrap() < 0.001 && lost[1].unwrap() > 0.999, "lost {lost:?}");
         assert!((component(&left[4_800..19_200], 1000.0).0 - 0.5).abs() < 2e-3);
         assert_eq!(left, right);
-        // Sum and difference carriers: the lost difference leaves mono.
+        // Sum and difference carriers: the lost difference is silent.
         let afm = HifiRequest { system: FmAudioSystem::Video8Afm, ..narrow(AudioMode::MidSide) };
-        let ([left, right], lost) = decode_counting(&HifiSpec::new(afm).unwrap(), &rf);
+        let ([sum, difference], lost) = decode_counting(&HifiSpec::new(afm).unwrap(), &rf);
         assert!(lost[0].unwrap() < 0.001 && lost[1].unwrap() > 0.999, "lost {lost:?}");
-        assert!((component(&left[4_800..19_200], 1000.0).0 - 0.25).abs() < 2e-3);
-        assert!(left.iter().zip(&right).all(|(left, right)| (left - right).abs() < 2e-3));
+        assert!((component(&sum[4_800..19_200], 1000.0).0 - 0.5).abs() < 2e-3);
+        assert!(difference.iter().all(|value| value.abs() < 2e-3));
         // A carrier that is not decoded has no count.
         let spec = HifiSpec::new(narrow(AudioMode::Left)).unwrap();
         assert_eq!(decode_counting(&spec, &rf).1[1], None);

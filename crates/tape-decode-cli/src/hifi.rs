@@ -119,7 +119,7 @@ pub struct HifiDecodeArgs {
     #[arg(long)]
     threads: Option<usize>,
 
-    /// What the output channels carry. Defaults to the format's own: stereo for VHS, mid-side for Video8 and Hi8.
+    /// What the output channels carry. Defaults to the format's own: stereo for VHS, mid-side for Video8 and Hi8. The carriers are mixed after their noise reduction is undone.
     #[arg(long, value_enum, ignore_case = true)]
     audio_mode: Option<CliAudioMode>,
     /// Output sample rate in Hz.
@@ -163,7 +163,7 @@ pub struct HifiDecodeArgs {
     /// Leave the audio compressed: skip the noise reduction's expander.
     #[arg(long)]
     no_expander: bool,
-    /// Gain after expansion in dB. Defaults to the format's: 30 for VHS, 6 for Video8 and Hi8.
+    /// Gain after expansion in dB. Defaults to the format's: 30 for VHS, 0 for Video8 and Hi8.
     #[arg(long, allow_negative_numbers = true, value_name = "DB")]
     expander_gain: Option<f64>,
     /// Expansion ratio. Defaults to 2.
@@ -485,6 +485,7 @@ pub fn run(mut args: HifiDecodeArgs) -> Result<()> {
     let started = Instant::now();
     let post = PostProcessor::new(
         system,
+        mode,
         compander,
         args.spectral_nr,
         spec.block_frames(),

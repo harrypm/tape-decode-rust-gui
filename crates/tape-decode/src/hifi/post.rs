@@ -1,10 +1,12 @@
 //! The sequential end of the FM audio decoder: DC removal, optional spectral
-//! noise reduction, and the de-emphasis and 2:1 expansion that undo the
-//! recorder's noise reduction. Each channel carries its filter and envelope
-//! state from block to block.
+//! noise reduction, the de-emphasis and expansion that undo the recorder's
+//! noise reduction, and the mix of the carriers into the output channels.
+//! Each carrier is expanded as it was compressed, before the mix. Each
+//! channel carries its filter and envelope state from block to block.
 
 use super::design::{FirstOrder, FirstOrderState};
 use super::spectral::SpectralGate;
+use super::AudioMode;
 use crate::request::FmAudioSystem;
 
 /// Corner of the DC blocker, in Hz.
@@ -72,7 +74,7 @@ impl CompanderParams {
             FmAudioSystem::Video8Afm => CompanderParams {
                 expander: true,
                 deemphasis: true,
-                gain_db: 6.0,
+                gain_db: 0.0,
                 ratio: 2.0,
                 detection: EnvelopeDetection::Peak,
                 attack_tau: 3e-3,
@@ -162,6 +164,7 @@ struct Channel {
 /// Post-processing of both channels. Blocks must arrive in stream order.
 pub struct PostProcessor {
     system: FmAudioSystem,
+    mode: AudioMode,
     params: CompanderParams,
     dc_block: FirstOrder,
     deemphasis: FirstOrder,
@@ -172,10 +175,12 @@ pub struct PostProcessor {
 }
 
 impl PostProcessor {
-    /// A processor for audio at `rate_hz` arriving in blocks of at most
-    /// `block` frames. `spectral_amount` above 0 enables the spectral gate.
+    /// A processor for the carriers' audio at `rate_hz`, arriving in blocks
+    /// of at most `block` frames, that leaves the channels of `mode`.
+    /// `spectral_amount` above 0 enables the spectral gate.
     pub fn new(
         system: FmAudioSystem,
+        mode: AudioMode,
         params: CompanderParams,
         spectral_amount: f32,
         block: usize,
@@ -194,6 +199,7 @@ impl PostProcessor {
         };
         PostProcessor {
             system,
+            mode,
             params,
             dc_block: FirstOrder::dc_block((-2.0 * std::f64::consts::PI * stage_corner / rate_hz).exp()),
             deemphasis: FirstOrder::low_shelf(params.deemphasis_low_tau, params.deemphasis_high_tau, rate_hz),
@@ -208,12 +214,11 @@ impl PostProcessor {
         }
     }
 
-    /// Process the next block of both channels in place and return the peak
-    /// level of each.
+    /// Process the next block in place, a carrier in `left` and `right`
+    /// each, and return the peak level of each output channel.
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) -> [f32; 2] {
         let first = !std::mem::replace(&mut self.started, true);
-        let mut peaks = [0.0f32; 2];
-        for ((audio, channel), peak) in [left, right].into_iter().zip(&mut self.channels).zip(&mut peaks) {
+        for (audio, channel) in [&mut *left, &mut *right].into_iter().zip(&mut self.channels) {
             // The first block passes each stateful stage twice, so the
             // stream starts from that stage's settled state.
             if first {
@@ -250,14 +255,29 @@ impl PostProcessor {
                     }
                 }
             }
+        }
 
+        match self.mode {
+            AudioMode::MidSide | AudioMode::DualMonoMidSide => {
+                for (left, right) in left.iter_mut().zip(right.iter_mut()) {
+                    (*left, *right) = ((*left + *right) * 0.5, (*left - *right) * 0.5);
+                }
+            }
+            AudioMode::Sum => {
+                for (left, right) in left.iter_mut().zip(right.iter_mut()) {
+                    *left = (*left + *right) * 0.5;
+                    *right = *left;
+                }
+            }
+            AudioMode::Stereo | AudioMode::DualMono | AudioMode::Left | AudioMode::Right => {}
+        }
+        [left, right].map(|audio| {
             if first {
                 let mute = self.start_mute.min(audio.len());
                 audio[..mute].fill(0.0);
             }
-            *peak = audio.iter().fold(0.0f32, |peak, &value| peak.max(value.abs()));
-        }
-        peaks
+            audio.iter().fold(0.0f32, |peak, &value| peak.max(value.abs()))
+        })
     }
 
     fn expand(enabled: bool, first: bool, expander: &mut Expander, side: &[f32], audio: &mut [f32]) {
@@ -291,7 +311,14 @@ mod tests {
 
     #[test]
     fn dc_is_removed_and_the_start_muted() {
-        let mut post = PostProcessor::new(FmAudioSystem::VhsHifi, plain(FmAudioSystem::VhsHifi), 0.0, 24_000, 48_000.0);
+        let mut post = PostProcessor::new(
+            FmAudioSystem::VhsHifi,
+            AudioMode::Stereo,
+            plain(FmAudioSystem::VhsHifi),
+            0.0,
+            24_000,
+            48_000.0,
+        );
         let mut left = tone(24_000, 1000.0, 0.5, 0.2);
         let mut right = tone(24_000, 1000.0, 0.25, -0.1);
         let peaks = post.process(&mut left, &mut right);
@@ -308,7 +335,8 @@ mod tests {
     fn expansion_is_two_to_one() {
         let level_out = |amplitude: f64| {
             let params = CompanderParams { deemphasis: false, ..CompanderParams::standard(FmAudioSystem::VhsHifi) };
-            let mut post = PostProcessor::new(FmAudioSystem::VhsHifi, params, 0.0, 24_000, 48_000.0);
+            let mut post =
+                PostProcessor::new(FmAudioSystem::VhsHifi, AudioMode::Stereo, params, 0.0, 24_000, 48_000.0);
             let mut left = tone(24_000, 5000.0, amplitude, 0.0);
             let mut right = left.clone();
             post.process(&mut left, &mut right);
@@ -321,10 +349,46 @@ mod tests {
     }
 
     #[test]
+    fn modes_mix_the_carriers() {
+        let level = |mode: AudioMode| {
+            let system = FmAudioSystem::Video8Afm;
+            let mut post = PostProcessor::new(system, mode, plain(system), 0.0, 24_000, 48_000.0);
+            let mut left = tone(24_000, 1000.0, 0.5, 0.0);
+            let mut right = tone(24_000, 1000.0, 0.25, 0.0);
+            let peaks = post.process(&mut left, &mut right);
+            let levels = [left, right].map(|audio| rms(&audio[12_000..]) * 2f64.sqrt());
+            assert!((f64::from(peaks[0]) - levels[0]).abs() < 0.02 && (f64::from(peaks[1]) - levels[1]).abs() < 0.02);
+            levels
+        };
+        let close = |got: [f64; 2], expected: [f64; 2]| {
+            assert!((got[0] - expected[0]).abs() < 2e-3 && (got[1] - expected[1]).abs() < 2e-3, "{got:?}");
+        };
+        close(level(AudioMode::Stereo), [0.5, 0.25]);
+        close(level(AudioMode::MidSide), [0.375, 0.125]);
+        close(level(AudioMode::DualMonoMidSide), [0.375, 0.125]);
+        close(level(AudioMode::Sum), [0.375, 0.375]);
+    }
+
+    /// A sum and a difference carrier are each expanded by their own level
+    /// before they are mixed: a programme on the left alone stays there.
+    #[test]
+    fn carriers_are_expanded_before_they_are_mixed() {
+        let system = FmAudioSystem::Video8Afm;
+        let params = CompanderParams { deemphasis: false, ..CompanderParams::standard(system) };
+        let mut post = PostProcessor::new(system, AudioMode::MidSide, params, 0.0, 24_000, 48_000.0);
+        // Left alone: the sum and the difference are the same signal.
+        let mut sum = tone(24_000, 1000.0, 0.1, 0.0);
+        let mut difference = sum.clone();
+        post.process(&mut sum, &mut difference);
+        let (left, right) = (rms(&sum[12_000..]), rms(&difference[12_000..]));
+        assert!(left > 1e-3 && right < left * 1e-4, "left {left} right {right}");
+    }
+
+    #[test]
     fn deemphasis_follows_the_system_curve() {
         for (system, expected) in [(FmAudioSystem::VhsHifi, 20.0 / 240.0), (FmAudioSystem::Video8Afm, 27.0 * 19.0 / (75.0 * 75.0))] {
             let params = CompanderParams { expander: false, ..CompanderParams::standard(system) };
-            let mut post = PostProcessor::new(system, params, 0.0, 24_000, 192_000.0);
+            let mut post = PostProcessor::new(system, AudioMode::Stereo, params, 0.0, 24_000, 192_000.0);
             let mut left: Vec<f32> = (0..24_000).map(|i| if i % 2 == 0 { 0.5 } else { -0.5 }).collect();
             let mut right = left.clone();
             post.process(&mut left, &mut right);
