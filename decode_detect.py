@@ -37,6 +37,7 @@ _FORMAT_ALIASES = {
     "VIDEO2000": "VIDEO2000",
     "TYPEB": "TYPEB",
     "TYPEC": "TYPEC",
+    "COMPOSITE": "CVBS",
 }
 # Variant suffixes; SP is the base profile for every format but U-matic, where
 # PAL_UMATIC_SP is its own profile (that lookup is tried first, see below).
@@ -168,6 +169,7 @@ FORMAT_LABELS = {
     "TYPEC": '1" Type-C',
     "QUADRUPLEX": '2" Quad',
     "VHD": "VHD (Video High Density)",
+    "CVBS": "Composite Video (CVBS)",
 }
 SPEED_LABELS = {
     "": "SP",
@@ -180,7 +182,7 @@ SPEED_LABELS = {
     "HIFI": "HiFi",
 }
 # A format whose base profile is not its SP speed names the base explicitly.
-BASE_SPEED_LABELS = {"UMATIC": "Low band"}
+BASE_SPEED_LABELS = {"UMATIC": "Low band", "CVBS": "Baseband"}
 
 
 # Systems on 525-line, 59.94 Hz timing; every other system runs 50 fields/s.

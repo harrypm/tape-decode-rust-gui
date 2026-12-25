@@ -485,26 +485,16 @@ def list_profiles(timeout_seconds: int = 20) -> list[str]:
     return [line.strip() for line in completed.stdout.splitlines() if line.strip()]
 
 
-def profile_is_composite(
+def flattened_profile(
     profile: str,
     params_file: Optional[str] = None,
     *,
     level: str = MICROARCH_AUTO,
     timeout_seconds: int = 20,
-) -> Optional[bool]:
-    """Return True/False for whether a profile writes a single combined CVBS .tbc.
-
-    Flattens the profile, with a vhs-decode params file's overrides when given,
-    through the tape-decode binary (`write-profile --out -`).
-    True for composite-colour formats (e.g. SMPTE Type C, Quadruplex - the luma
-    output already contains the combined composite) and for direct-composite
-    SECAM (Type C / Quadruplex: SECAM colour system with no chroma carrier
-    multiplication - the single .tbc is the full demodulated composite).
-    False for colour-under profiles (separate _chroma.tbc). Returns None when
-    the profile cannot be resolved or flattened (missing binary, unknown
-    profile, malformed JSON) - callers should treat that as "unknown" and
-    fall back to their default behaviour.
-    """
+) -> Optional[dict]:
+    """The profile as tape-decode flattens it (`write-profile --out -`), with a
+    vhs-decode params file's overrides when given. None when the profile cannot
+    be resolved or flattened (missing binary, unknown profile, malformed JSON)."""
     args = ["write-profile", "--profile", profile, "--out", "-"]
     if params_file:
         args += ["--params-file", str(params_file)]
@@ -526,11 +516,27 @@ def profile_is_composite(
         data = json.loads(completed.stdout)
     except json.JSONDecodeError:
         return None
-    if not isinstance(data, dict):
+    if not isinstance(data, dict) or not isinstance(data.get("decoder_params"), dict):
         return None
-    params = data.get("decoder_params")
-    if not isinstance(params, dict):
-        return None
+    return data
+
+
+def flattened_is_baseband(data: dict) -> bool:
+    """Whether a flattened profile decodes a baseband composite capture (CVBS)
+    rather than an FM recording."""
+    return bool(data["decoder_params"].get("baseband", False))
+
+
+def flattened_is_composite(data: dict) -> bool:
+    """Whether a flattened profile writes a single combined CVBS .tbc.
+
+    True for composite-colour formats (e.g. SMPTE Type C, Quadruplex - the luma
+    output already contains the combined composite) and for direct-composite
+    SECAM (Type C / Quadruplex: SECAM colour system with no chroma carrier
+    multiplication - the single .tbc is the full demodulated composite).
+    False for colour-under profiles (separate _chroma.tbc).
+    """
+    params = data["decoder_params"]
     if bool(params.get("is_composite_color", False)):
         return True
     sys_params = data.get("sys_params")
@@ -546,6 +552,20 @@ def profile_is_composite(
     ):
         return True
     return False
+
+
+def profile_is_composite(
+    profile: str,
+    params_file: Optional[str] = None,
+    *,
+    level: str = MICROARCH_AUTO,
+    timeout_seconds: int = 20,
+) -> Optional[bool]:
+    """`flattened_is_composite` of a profile by name, or None when it cannot be
+    flattened - callers should treat that as "unknown" and fall back to their
+    default behaviour."""
+    data = flattened_profile(profile, params_file, level=level, timeout_seconds=timeout_seconds)
+    return None if data is None else flattened_is_composite(data)
 
 
 def fallback_profiles_from_repo() -> list[str]:

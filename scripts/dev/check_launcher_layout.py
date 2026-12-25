@@ -69,6 +69,11 @@ steps = [
         lambda: (pick(selector.system_combo, "PAL"), pick(selector.format_combo, '2" Quad')),
     ),
     (
+        "PAL Composite Video (baseband)",
+        lambda: pick(selector.format_combo, "Composite Video (CVBS)"),
+    ),
+    ("CVBS clamp + AGC ticked", lambda: window.clamp_agc_check.setChecked(True)),
+    (
         "file-name detection",
         lambda: (
             pick(selector.format_combo, "VHS"),

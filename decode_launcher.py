@@ -35,7 +35,9 @@ from decode_runtime import (
     host_microarch_level,
     native_host_arch,
     normalize_microarch_level,
-    profile_is_composite,
+    flattened_is_baseband,
+    flattened_is_composite,
+    flattened_profile,
     resolve_tape_decode_prefix,
 )
 
@@ -49,6 +51,7 @@ try:
         QApplication,
         QCheckBox,
         QComboBox,
+        QDoubleSpinBox,
         QFileDialog,
         QFileIconProvider,
         QGridLayout,
@@ -712,6 +715,34 @@ class DecodeLauncherWindow(QWidget):
         self.subdeemp_check = QCheckBox("Enable sub-deemphasis (--subdeemp)")
         self.subdeemp_check.setChecked(True)
 
+        # Composite Video (CVBS) capture options; a baseband profile shows
+        # them in the places of the FM recording options above.
+        self.clamp_agc_check = QCheckBox("Clamp + AGC (--clamp-agc)")
+        self.clamp_agc_check.setToolTip(
+            "Clamp every line to its blanking level and set the gain from the\n"
+            "sync pulses. For captures whose level drifts or hums; CVBS profiles only."
+        )
+        self.agc_gain_factor_spin = QDoubleSpinBox()
+        self.agc_gain_factor_spin.setRange(0.10, 4.00)
+        self.agc_gain_factor_spin.setDecimals(2)
+        self.agc_gain_factor_spin.setSingleStep(0.05)
+        self.agc_gain_factor_spin.setValue(1.00)
+        self.agc_gain_factor_spin.setToolTip(
+            "Factor on the gain the clamp + AGC sets (--agc-gain-factor);\n"
+            "above 1 lowers the white level. 1 leaves it as measured."
+        )
+        self.no_auto_sync_check = QCheckBox("Fixed levels (--no-auto-sync)")
+        self.no_auto_sync_check.setToolTip(
+            "Take the capture's levels as recorded, with the sync tip at negative\n"
+            "full scale, instead of measuring them from each field's sync.\n"
+            "Not used with the clamp + AGC, which measures the levels itself."
+        )
+        self.right_hand_hsync_check = QCheckBox("Right-hand hsync (--right-hand-hsync)")
+        self.right_hand_hsync_check.setToolTip(
+            "Also time each line from the rising edge of its sync pulse.\n"
+            "Helps on captures of tape playback; off for clean sources."
+        )
+
         self.overwrite_check = QCheckBox("Allow overwrite (--overwrite)")
         self.debug_check = QCheckBox("Enable debug logging (--debug)")
 
@@ -739,8 +770,11 @@ class DecodeLauncherWindow(QWidget):
         # profile typing / profile-file edits do not run a subprocess per
         # keystroke.
         self._profile_composite: Optional[bool] = None
+        # Whether the selected profile decodes a baseband CVBS capture, which
+        # takes the CVBS options and none of the FM recording ones.
+        self._profile_baseband: Optional[bool] = None
         self._chroma_user_checked: Optional[bool] = None
-        self._composite_query_cache: dict[str, bool] = {}
+        self._composite_query_cache: dict[tuple[str, str], tuple[bool, bool]] = {}
         self._composite_check_timer = QTimer(self)
         self._composite_check_timer.setSingleShot(True)
         self._composite_check_timer.setInterval(250)
@@ -809,20 +843,34 @@ class DecodeLauncherWindow(QWidget):
 
         launch_layout.addWidget(self.include_chroma_check, 8, 0, 1, 2)
         launch_layout.addWidget(self.include_metadata_check, 8, 2, 1, 2)
+        def labelled(text: str, field: QWidget) -> QWidget:
+            row = QWidget()
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.addWidget(QLabel(text))
+            row_layout.addWidget(field, 1)
+            return row
+
+        # Four places hold an FM recording option for a tape profile and a
+        # CVBS option for a baseband one. Both sit in the place at once, so it
+        # keeps its size and nothing moves when the profile changes.
+        self.agc_gain_factor_row = labelled("AGC gain factor", self.agc_gain_factor_spin)
+        self.format_option_stacks = []
+        for row, column, tape_option, cvbs_option in (
+            (9, 2, labelled("IRE0 adjust", self.ire0_adjust_combo), self.no_auto_sync_check),
+            (10, 2, self.subdeemp_check, self.right_hand_hsync_check),
+            (11, 0, self.chroma_track_phase_check, self.clamp_agc_check),
+            (11, 2, labelled("FM audio notch Q", self.fm_notch_combo), self.agc_gain_factor_row),
+        ):
+            stack = QStackedWidget()
+            stack.addWidget(tape_option)
+            stack.addWidget(cvbs_option)
+            stack.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+            launch_layout.addWidget(stack, row, column, 1, 2)
+            self.format_option_stacks.append(stack)
+
         launch_layout.addWidget(self.overwrite_check, 9, 0, 1, 2)
-        ire0_row = QHBoxLayout()
-        ire0_row.setContentsMargins(0, 0, 0, 0)
-        ire0_row.addWidget(QLabel("IRE0 adjust"))
-        ire0_row.addWidget(self.ire0_adjust_combo, 1)
-        launch_layout.addLayout(ire0_row, 9, 2, 1, 2)
         launch_layout.addWidget(self.debug_check, 10, 0, 1, 2)
-        launch_layout.addWidget(self.subdeemp_check, 10, 2, 1, 2)
-        launch_layout.addWidget(self.chroma_track_phase_check, 11, 0, 1, 2)
-        notch_row = QHBoxLayout()
-        notch_row.setContentsMargins(0, 0, 0, 0)
-        notch_row.addWidget(QLabel("FM audio notch Q"))
-        notch_row.addWidget(self.fm_notch_combo, 1)
-        launch_layout.addLayout(notch_row, 11, 2, 1, 2)
         launch_layout.addWidget(self.detect_from_name_check, 12, 0, 1, 2)
 
         launch_layout.addWidget(QLabel("Extra arguments"), 13, 0)
@@ -920,6 +968,10 @@ class DecodeLauncherWindow(QWidget):
         self.overwrite_check.toggled.connect(self._refresh_tool_state)
         self.debug_check.toggled.connect(self._refresh_tool_state)
         self.subdeemp_check.toggled.connect(self._refresh_tool_state)
+        self.clamp_agc_check.toggled.connect(self._refresh_tool_state)
+        self.agc_gain_factor_spin.valueChanged.connect(self._refresh_tool_state)
+        self.no_auto_sync_check.toggled.connect(self._refresh_tool_state)
+        self.right_hand_hsync_check.toggled.connect(self._refresh_tool_state)
         self.extra_args_edit.textChanged.connect(self._refresh_tool_state)
 
         self.refresh_profiles_button.clicked.connect(self._refresh_profiles)
@@ -989,6 +1041,7 @@ class DecodeLauncherWindow(QWidget):
         decode_selected = tool.subcommand == "decode"
         params_selected = decode_selected and self.use_params_file_check.isChecked()
         composite = decode_selected and self._profile_composite is True
+        baseband = decode_selected and self._profile_baseband is True
 
         for widget in (
             self.input_edit,
@@ -999,18 +1052,34 @@ class DecodeLauncherWindow(QWidget):
             self.input_format_combo,
             self.threads_spin,
             self.include_metadata_check,
-            self.ire0_adjust_combo,
-            self.fm_notch_combo,
-            self.chroma_track_phase_check,
             self.overwrite_check,
             self.debug_check,
-            self.subdeemp_check,
             self.profile_selector,
             self.refresh_profiles_button,
             self.use_params_file_check,
             self.detect_from_name_check,
         ):
             widget.setEnabled(decode_selected)
+
+        # A baseband CVBS capture is no FM recording: the level adjustment is
+        # its auto sync, and it has no FM audio carriers, colour-under track
+        # phase or emphasis. The CVBS options take those options' places.
+        for stack in self.format_option_stacks:
+            stack.setCurrentIndex(1 if baseband else 0)
+        for widget in (
+            self.ire0_adjust_combo,
+            self.fm_notch_combo,
+            self.chroma_track_phase_check,
+            self.subdeemp_check,
+        ):
+            widget.setEnabled(decode_selected and not baseband)
+        # The clamp + AGC measures the levels itself, so the fixed levels do
+        # not go with it.
+        gain_on = baseband and self.clamp_agc_check.isChecked()
+        self.clamp_agc_check.setEnabled(baseband)
+        self.right_hand_hsync_check.setEnabled(baseband)
+        self.no_auto_sync_check.setEnabled(baseband and not gain_on)
+        self.agc_gain_factor_row.setEnabled(gain_on)
 
         # The chroma checkbox is handled separately: composite (CVBS) profiles
         # such as SMPTE Type C and Quadruplex decode the whole composite into
@@ -1132,24 +1201,22 @@ class DecodeLauncherWindow(QWidget):
         and refresh the tool state (chroma checkbox, preview, note)."""
         key = self._composite_check_key()
         if key is None:
-            self._profile_composite = None
+            self._profile_composite = self._profile_baseband = None
         else:
             cached = self._composite_query_cache.get(key)
-            if cached is not None:
-                self._profile_composite = cached
-            else:
+            if cached is None:
                 name, params = key
                 try:
-                    composite = profile_is_composite(
-                        name, params_file=params or None, timeout_seconds=10
-                    )
+                    data = flattened_profile(name, params_file=params or None, timeout_seconds=10)
                 except Exception:
-                    composite = None
-                self._profile_composite = composite
-                if composite is not None and not params:
-                    # Embedded profiles are fixed for the session; a params
-                    # file can change on disk, so only plain profiles are cached.
-                    self._composite_query_cache[key] = composite
+                    data = None
+                if data is not None:
+                    cached = (flattened_is_composite(data), flattened_is_baseband(data))
+                    if not params:
+                        # Embedded profiles are fixed for the session; a params
+                        # file can change on disk, so only plain profiles are cached.
+                        self._composite_query_cache[key] = cached
+            self._profile_composite, self._profile_baseband = cached or (None, None)
         self._refresh_tool_state()
 
     def _infer_default_output_base(self, input_path: str) -> str:
@@ -1242,18 +1309,29 @@ class DecodeLauncherWindow(QWidget):
 
         if self.overwrite_check.isChecked():
             args.append("--overwrite")
-        ire0_value = IRE0_ADJUST_OPTIONS[self.ire0_adjust_combo.currentIndex()][1]
-        if ire0_value:
-            args += ["--ire0-adjust", ire0_value]
-        notch_value = FM_AUDIO_NOTCH_OPTIONS[self.fm_notch_combo.currentIndex()][1]
-        if notch_value is not None:
-            args += ["--fm-audio-notch", notch_value]
-        if self.chroma_track_phase_check.isChecked():
-            args.append("--detect-chroma-track-phase")
         if self.debug_check.isChecked():
             args.append("--debug")
-        if self.subdeemp_check.isChecked():
-            args.append("--subdeemp")
+        if self._profile_baseband:
+            if self.clamp_agc_check.isChecked():
+                args.append("--clamp-agc")
+                gain_factor = self.agc_gain_factor_spin.value()
+                if abs(gain_factor - 1.0) > 1e-9:
+                    args += ["--agc-gain-factor", f"{gain_factor:.2f}"]
+            elif self.no_auto_sync_check.isChecked():
+                args.append("--no-auto-sync")
+            if self.right_hand_hsync_check.isChecked():
+                args.append("--right-hand-hsync")
+        else:
+            ire0_value = IRE0_ADJUST_OPTIONS[self.ire0_adjust_combo.currentIndex()][1]
+            if ire0_value:
+                args += ["--ire0-adjust", ire0_value]
+            notch_value = FM_AUDIO_NOTCH_OPTIONS[self.fm_notch_combo.currentIndex()][1]
+            if notch_value is not None:
+                args += ["--fm-audio-notch", notch_value]
+            if self.chroma_track_phase_check.isChecked():
+                args.append("--detect-chroma-track-phase")
+            if self.subdeemp_check.isChecked():
+                args.append("--subdeemp")
 
         profile = self.profile_selector.profile()
         if strict and not profile:

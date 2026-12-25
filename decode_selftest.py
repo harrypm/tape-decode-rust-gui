@@ -53,6 +53,7 @@ FULL_FORMAT_NAMES = {
     "TYPEC": '1" Type-C',
     "QUADRUPLEX": '2" Quad',
     "VHD": "VHD (Video High Density)",
+    "CVBS": "Composite Video (CVBS)",
 }
 
 
@@ -145,6 +146,22 @@ def run_selftest() -> int:
     except Exception as exc:  # noqa: BLE001
         failures.append(f"CVBS profile detection: {exc}")
 
+    # 4a) A CVBS capture profile is a baseband one writing a single .tbc; a tape
+    # profile is not baseband.
+    try:
+        from decode_runtime import flattened_is_baseband, flattened_is_composite, flattened_profile
+
+        for name, baseband in (("PAL_CVBS", True), ("NTSC_CVBS", True), ("PAL_VHS", False)):
+            data = flattened_profile(name, timeout_seconds=30)
+            if data is None:
+                failures.append(f"baseband detection: {name} could not be flattened")
+            elif flattened_is_baseband(data) is not baseband:
+                failures.append(f"baseband detection: {name} baseband is not {baseband}")
+            elif baseband and not flattened_is_composite(data):
+                failures.append(f"baseband detection: {name} not reported as composite")
+    except Exception as exc:  # noqa: BLE001
+        failures.append(f"baseband profile detection: {exc}")
+
     # 4b) A vhs-decode params file reaches the bundled binary: turning on
     # is_composite_color through rf_params makes a VHS profile composite.
     try:
@@ -192,6 +209,9 @@ def run_selftest() -> int:
 
         found = detect("VHS_NTSC_LP_Tape_02_20msps.flac", profiles or [])
         if (found.profile, found.input_format, found.frequency_mhz) != ("NTSC_VHS_LP", "flac", "20"):
+            failures.append(f"file-name detection: unexpected {found}")
+        found = detect("capture_cvbs_pal_16-bit_17.9msps.flac", profiles or [])
+        if (found.profile, found.frequency_mhz) != ("PAL_CVBS", "17.9"):
             failures.append(f"file-name detection: unexpected {found}")
     except Exception as exc:  # noqa: BLE001
         failures.append(f"file-name detection: {exc}")
