@@ -67,14 +67,12 @@ try:
         QSpinBox,
         QStackedWidget,
         QStyleFactory,
+        QTabBar,
         QVBoxLayout,
         QWidget,
     )
 except ImportError as exc:
     raise SystemExit("PyQt6 is required for Decode Launcher.") from exc
-
-
-ALIGN_TOP = Qt.AlignmentFlag.AlignTop
 
 
 @dataclass(frozen=True)
@@ -512,6 +510,14 @@ HIFI_DROPOUT_OPTIONS = [
     ("Off", "off"),
 ]
 HIFI_AUDIO_SUFFIXES = (".flac", ".wav")
+# The FM audio standards recorded with the video, in the same RF capture.
+FM_AUDIO_WITH_VIDEO = ("video8_afm", "beta_hifi")
+DECODE_HIFI_TIP = (
+    "Video8, Hi8 and Betamax HiFi captures hold the FM audio with the video.\n"
+    "Ticked, a HiFi decoder tab decodes it from this capture: together with the\n"
+    "video decode, or by itself from the tab's own buttons.\n"
+    "VHS HiFi is a capture of its own: use a hifi-decode tool for it."
+)
 
 
 PARAMS_FILE_TIP = (
@@ -869,6 +875,20 @@ class DecodeLauncherWindow(QWidget):
             "Undo the recorder's emphasis. Unticked passes --no-deemphasis."
         )
 
+        self.decode_hifi_check = QCheckBox("Decode HiFi")
+        self.decode_hifi_check.setToolTip(DECODE_HIFI_TIP)
+        self.hifi_with_video_check = QCheckBox("Decode with the video")
+        self.hifi_with_video_check.setChecked(True)
+        self.hifi_with_video_check.setToolTip(
+            "Ticked, Launch starts this HiFi decode together with the video decode.\n"
+            "Unticked, start it here with ▶ or Preview."
+        )
+        # The HiFi decoder tab: its page, the HiFi-Decode panel on it, and what
+        # of the form the panel was last given.
+        self._hifi_page: Optional[QWidget] = None
+        self._hifi_panel = None
+        self._hifi_given: dict = {}
+
         self.overwrite_check = QCheckBox("Allow overwrite (--overwrite)")
         self.debug_check = QCheckBox("Enable debug logging (--debug)")
 
@@ -917,7 +937,6 @@ class DecodeLauncherWindow(QWidget):
 
     def _build_layout(self) -> None:
         root = QVBoxLayout()
-        root.setAlignment(ALIGN_TOP)
 
         launch_group = QGroupBox("")
         launch_layout = QGridLayout()
@@ -1024,7 +1043,7 @@ class DecodeLauncherWindow(QWidget):
             (
                 12,
                 2,
-                [QWidget()],
+                [self.decode_hifi_check],
                 labelled(self.hifi_expander_check, self.hifi_deemphasis_check),
             ),
         ):
@@ -1050,8 +1069,26 @@ class DecodeLauncherWindow(QWidget):
         action_row.addWidget(self.launch_tbc_tools_button)
         action_row.addWidget(self.close_button)
 
+        # The form is the one page until Decode HiFi adds the HiFi decoder tab;
+        # the tab bar shows with it.
+        # The form keeps its height at the top of its page; the HiFi decoder
+        # tab takes whatever height the window is given.
+        form_page = QWidget()
+        form_layout = QVBoxLayout(form_page)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        form_layout.addWidget(launch_group)
+        form_layout.addStretch(1)
+        self.tab_bar = QTabBar()
+        self.tab_bar.setExpanding(False)
+        self.tab_bar.addTab("Video decode")
+        self.tab_bar.hide()
+        self.pages = QStackedWidget()
+        self.pages.addWidget(form_page)
+        self.tab_bar.currentChanged.connect(self.pages.setCurrentIndex)
+
         root.setMenuBar(self._build_menu_bar())
-        root.addWidget(launch_group)
+        root.addWidget(self.tab_bar)
+        root.addWidget(self.pages, 1)
         root.addLayout(action_row)
         self.setLayout(root)
 
@@ -1136,6 +1173,8 @@ class DecodeLauncherWindow(QWidget):
         )
         self.overwrite_check.toggled.connect(self._refresh_tool_state)
         self.debug_check.toggled.connect(self._refresh_tool_state)
+        self.decode_hifi_check.toggled.connect(self._refresh_tool_state)
+        self.hifi_with_video_check.toggled.connect(self._refresh_tool_state)
         self.subdeemp_check.toggled.connect(self._refresh_tool_state)
         self.clamp_agc_check.toggled.connect(self._refresh_tool_state)
         self.agc_gain_factor_spin.valueChanged.connect(self._refresh_tool_state)
@@ -1254,6 +1293,9 @@ class DecodeLauncherWindow(QWidget):
             self.input_edit.setEnabled(True)
             self.input_browse_button.setEnabled(True)
         self.include_metadata_check.setEnabled(decode_selected)
+        audio_with_video = decode_selected and self._profile_fm_audio in FM_AUDIO_WITH_VIDEO
+        self.decode_hifi_check.setEnabled(audio_with_video)
+        self._refresh_hifi_tab(audio_with_video and self.decode_hifi_check.isChecked())
 
         # A baseband CVBS capture is no FM recording: the level adjustment is
         # its auto sync, and it has no FM audio carriers, colour-under track
@@ -1740,6 +1782,8 @@ class DecodeLauncherWindow(QWidget):
                 target_dir = microarch_target_dir(level)
                 if target_dir:
                     suffix_parts.append(f"CARGO_TARGET_DIR={target_dir}")
+            if tool.subcommand == "decode" and self._hifi_starts_with_video():
+                suffix_parts.append("also starts the HiFi decoder tab")
             preview = joined
             if suffix_parts:
                 preview = f"{joined}    [{'  '.join(suffix_parts)}]"
@@ -1986,6 +2030,111 @@ class DecodeLauncherWindow(QWidget):
             env["CARGO_TARGET_DIR"] = target_dir
         return env
 
+    def _refresh_hifi_tab(self, wanted: bool) -> None:
+        """Add or take away the HiFi decoder tab, and give its panel the
+        form's capture. A tab whose decode is running stays until it ends."""
+        shown = self._hifi_page is not None and self.pages.indexOf(self._hifi_page) >= 0
+        if wanted and not shown:
+            if self._hifi_page is None:
+                self._create_hifi_page()
+            self.pages.addWidget(self._hifi_page)
+            self.tab_bar.addTab("HiFi decoder")
+        elif shown and not wanted and not self._hifi_panel.busy():
+            self.tab_bar.removeTab(self.pages.indexOf(self._hifi_page))
+            self.pages.removeWidget(self._hifi_page)
+        self.tab_bar.setVisible(self.tab_bar.count() > 1)
+        if wanted:
+            self._give_hifi_panel()
+
+    def _create_hifi_page(self) -> None:
+        from decode_hifi_gui import HifiDecodeWindow
+
+        panel = HifiDecodeWindow(level=self._selected_microarch_level, embedded=True)
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(6, 6, 6, 0)
+        layout.addWidget(self.hifi_with_video_check)
+        layout.addWidget(panel, 1)
+        self._hifi_page = page
+        self._hifi_panel = panel
+        # The tab of a decode that ended may no longer be wanted.
+        panel.transportChanged.connect(lambda _state: self._refresh_tool_state())
+
+    def _give_hifi_panel(self) -> None:
+        """Hand the HiFi decoder tab what the form states: the capture, the
+        format and TV standard of the profile, a typed sample rate and the
+        audio file of the output base. Each is handed over when it changes,
+        so what is set on the tab afterwards stays; nothing is while it decodes."""
+        from decode_hifi_gui import FORMAT_8MM, FORMAT_BETAMAX
+
+        panel = self._hifi_panel
+        if panel is None or panel.busy():
+            return
+        given = self._hifi_given
+        capture = self.input_edit.text().strip()
+        if given.get("capture") != capture:
+            given.clear()
+            given["capture"] = capture
+            panel.set_input_file(capture)
+
+        profile = self.profile_selector.profile()
+        if given.get("profile") != (profile, self._profile_fm_audio):
+            given["profile"] = (profile, self._profile_fm_audio)
+            system = decode_detect.split_profile_name(profile)[0]
+            panel.format_combo.setCurrentText(
+                FORMAT_BETAMAX if self._profile_fm_audio == "beta_hifi" else FORMAT_8MM
+            )
+            standard = "NTSC" if system in decode_detect.SYSTEMS_525 else "PAL"
+            if panel.standard_combo.findText(standard) >= 0:
+                panel.standard_combo.setCurrentText(standard)
+
+        frequency = self.frequency_edit.text().strip()
+        if given.get("frequency") != frequency:
+            given["frequency"] = frequency
+            try:
+                panel.set_input_sample_rate_mhz(float(frequency))
+            except ValueError:
+                pass
+
+        output = self._derive_hifi_output(self.output_edit.text())
+        if given.get("output") != output:
+            given["output"] = output
+            if output and not panel.output_chosen:
+                panel.file_output_textbox.setText(output)
+
+    def _hifi_starts_with_video(self) -> bool:
+        """Whether launching the video decode also starts the HiFi decoder tab."""
+        return (
+            self._is_decode_tool()
+            and self._hifi_page is not None
+            and self.pages.indexOf(self._hifi_page) >= 0
+            and self.hifi_with_video_check.isChecked()
+        )
+
+    def _start_hifi_with_video(self) -> bool:
+        """Start the HiFi decoder tab's decode. False, with the reason shown,
+        when it did not start."""
+        panel = self._hifi_panel
+        if panel.busy():
+            QMessageBox.warning(
+                self,
+                "HiFi decoder",
+                "The HiFi decoder tab is still decoding.\n"
+                "Stop it there, or untick Decode with the video to launch the video decode alone.",
+            )
+            return False
+        self._give_hifi_panel()
+        # The form's overwrite choice is the audio file's too.
+        if panel.start_decode(confirm_overwrite=not self.overwrite_check.isChecked()):
+            return True
+        self.tab_bar.setCurrentIndex(self.pages.indexOf(self._hifi_page))
+        return False
+
+    def closeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        if self._hifi_panel is not None:
+            self._hifi_panel.shutdown()
+        super().closeEvent(event)
+
     def _open_hifi_window(self) -> None:
         """Show the HiFi-Decode window with the form's capture. One window is
         kept; a capture is not handed to it while it decodes."""
@@ -2027,6 +2176,11 @@ class DecodeLauncherWindow(QWidget):
             QMessageBox.critical(self, "Invalid arguments", str(exc))
             return
 
+        # Both decodes start, or neither.
+        with_hifi = self._hifi_starts_with_video()
+        if with_hifi and not self._start_hifi_with_video():
+            return
+
         try:
             _open_terminal(
                 command,
@@ -2034,6 +2188,8 @@ class DecodeLauncherWindow(QWidget):
                 env_exports=self._selected_microarch_env(),
             )
         except Exception as exc:
+            if with_hifi:
+                self._hifi_panel.on_stop_clicked()
             QMessageBox.critical(self, "Launch failed", str(exc))
 
 
