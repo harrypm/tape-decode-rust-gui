@@ -213,10 +213,14 @@ QT_QPA_PLATFORM=offscreen python3 scripts/dev/check_hifi_window.py --capture VHS
 
 ## HiFi decoder tab
 
-Video8, Hi8 and Betamax HiFi record their FM audio in the video's capture
-(`FM_AUDIO_WITH_VIDEO`, the profile's `fm_audio_channels.system`). For those
-profiles the decode tool enables **Decode HiFi**, which sits in the video
-page of the place beside the detect checkbox.
+Video8, Hi8 and Betamax HiFi record their FM audio in the video's capture.
+`_fm_audio_with_video` names it for the selected profile: the profile's
+`fm_audio_channels.system` (`video8_afm`, `beta_hifi`), and `beta_hifi` for
+every NTSC Betamax and SuperBeta profile, since a tape of those may carry
+HiFi whichever video profile decodes it (a SuperBeta capture is detected as
+`NTSC_SUPERBETA`, which has no HiFi variant). For those profiles the decode
+tool enables **Decode HiFi**, which sits in the video page of the place
+beside the detect checkbox.
 
 - The form is the first page of `pages`, a `QStackedWidget` under `tab_bar`,
   a `QTabBar` hidden while it has one tab: the form's geometry is what it was

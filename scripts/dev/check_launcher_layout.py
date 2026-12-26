@@ -30,6 +30,9 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+# A Windows console in a legacy code page cannot print every status line.
+for _stream in (sys.stdout, sys.stderr):
+    _stream.reconfigure(errors="backslashreplace")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("DECODE_RUST_GUI_NO_UPDATE_CHECK", "1")
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -290,6 +293,19 @@ follows = (
     and panel.format_combo.currentText() == decode_hifi_gui.FORMAT_BETAMAX
     and abs(panel.get_values().input_rate_mhz - 28.6) < 1e-6
 )
+# A SuperBeta tape's video profile has no HiFi variant: its tab decodes as Betamax HiFi.
+window.input_edit.setText("/x/NTSC_SuperBeta_HiFi_Tape_02_40msps.flac")
+pump(2.0)
+follows = (
+    follows
+    and selector.profile() == "NTSC_SUPERBETA"
+    and window.tab_bar.count() == 2
+    and panel.format_combo.currentText() == decode_hifi_gui.FORMAT_BETAMAX
+    and panel.standard_combo.currentText() == "NTSC"
+)
+window.input_edit.setText("/x/PAL_Betamax_Tape_02_40msps.flac")
+pump(2.0)
+follows = follows and selector.profile() == "PAL_BETAMAX" and not window.decode_hifi_check.isEnabled()
 window.input_edit.setText("/x/VHS_NTSC_SP_Tape_03_40msps.flac")
 pump(2.0)
 follows = follows and window.tab_bar.count() == 1 and window.pages.count() == 1 and not window.tab_bar.isVisible()

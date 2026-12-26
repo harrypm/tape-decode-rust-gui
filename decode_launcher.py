@@ -510,12 +510,11 @@ HIFI_DROPOUT_OPTIONS = [
     ("Off", "off"),
 ]
 HIFI_AUDIO_SUFFIXES = (".flac", ".wav")
-# The FM audio standards recorded with the video, in the same RF capture.
-FM_AUDIO_WITH_VIDEO = ("video8_afm", "beta_hifi")
 DECODE_HIFI_TIP = (
-    "Video8, Hi8 and Betamax HiFi captures hold the FM audio with the video.\n"
-    "Ticked, a HiFi decoder tab decodes it from this capture: together with the\n"
-    "video decode, or by itself from the tab's own buttons.\n"
+    "Video8 and Hi8 captures, and those of NTSC Betamax and SuperBeta tapes recorded\n"
+    "with HiFi, hold the FM audio with the video. Ticked, a HiFi decoder tab decodes\n"
+    "it from this capture: together with the video decode, or by itself from the\n"
+    "tab's own buttons.\n"
     "VHS HiFi is a capture of its own: use a hifi-decode tool for it."
 )
 
@@ -1293,7 +1292,7 @@ class DecodeLauncherWindow(QWidget):
             self.input_edit.setEnabled(True)
             self.input_browse_button.setEnabled(True)
         self.include_metadata_check.setEnabled(decode_selected)
-        audio_with_video = decode_selected and self._profile_fm_audio in FM_AUDIO_WITH_VIDEO
+        audio_with_video = decode_selected and bool(self._fm_audio_with_video())
         self.decode_hifi_check.setEnabled(audio_with_video)
         self._refresh_hifi_tab(audio_with_video and self.decode_hifi_check.isChecked())
 
@@ -2030,6 +2029,15 @@ class DecodeLauncherWindow(QWidget):
             env["CARGO_TARGET_DIR"] = target_dir
         return env
 
+    def _fm_audio_with_video(self) -> str:
+        """The FM audio the selected profile's capture holds beside the video:
+        "video8_afm", "beta_hifi" or "" for none. NTSC Betamax and SuperBeta
+        tapes may carry HiFi whichever of their video profiles is selected."""
+        if self._profile_fm_audio in ("video8_afm", "beta_hifi"):
+            return self._profile_fm_audio
+        system, fmt, _speed = decode_detect.split_profile_name(self.profile_selector.profile())
+        return "beta_hifi" if system == "NTSC" and fmt in ("BETAMAX", "SUPERBETA") else ""
+
     def _refresh_hifi_tab(self, wanted: bool) -> None:
         """Add or take away the HiFi decoder tab, and give its panel the
         form's capture. A tab whose decode is running stays until it ends."""
@@ -2078,12 +2086,11 @@ class DecodeLauncherWindow(QWidget):
             panel.set_input_file(capture)
 
         profile = self.profile_selector.profile()
-        if given.get("profile") != (profile, self._profile_fm_audio):
-            given["profile"] = (profile, self._profile_fm_audio)
+        audio = self._fm_audio_with_video()
+        if given.get("profile") != (profile, audio):
+            given["profile"] = (profile, audio)
             system = decode_detect.split_profile_name(profile)[0]
-            panel.format_combo.setCurrentText(
-                FORMAT_BETAMAX if self._profile_fm_audio == "beta_hifi" else FORMAT_8MM
-            )
+            panel.format_combo.setCurrentText(FORMAT_BETAMAX if audio == "beta_hifi" else FORMAT_8MM)
             standard = "NTSC" if system in decode_detect.SYSTEMS_525 else "PAL"
             if panel.standard_combo.findText(standard) >= 0:
                 panel.standard_combo.setCurrentText(standard)
