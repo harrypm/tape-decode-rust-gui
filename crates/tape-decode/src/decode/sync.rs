@@ -1693,11 +1693,20 @@ fn window_median(data: &[f32], center: usize) -> Option<f32> {
 
 /// Sync tip and blanking level estimates as the 5th and 25th percentiles of
 /// the field: the sync tips are its lowest few percent and the blanking
-/// intervals the band just above them.
-fn level_estimates(smoothed: &[f32]) -> (f32, f32) {
-    let rank = |fraction: f64| (smoothed.len() as f64 * fraction) as usize;
+/// intervals the band just above them. With `sampled` the percentiles are
+/// taken over an even sampling of the field, some tens of samples per line:
+/// they only start the slicing, whose pulses the levels are then measured on.
+fn level_estimates(smoothed: &[f32], sampled: bool) -> (f32, f32) {
+    const SAMPLES: usize = 1 << 15;
+    let stride = if sampled {
+        smoothed.len().div_ceil(SAMPLES).max(1)
+    } else {
+        1
+    };
+    let field: Vec<f32> = smoothed.iter().step_by(stride).copied().collect();
+    let rank = |fraction: f64| (field.len() as f64 * fraction) as usize;
     let [sync, blank] =
-        select_ranks_by_key(smoothed, f32_total_order_key, [rank(0.05), rank(0.25)]);
+        select_ranks_by_key(&field, f32_total_order_key, [rank(0.05), rank(0.25)]);
     (
         f32_from_total_order_key(sync),
         f32_from_total_order_key(blank),
@@ -1826,7 +1835,7 @@ fn find_sync_pulses(
     let window = (to_inpx(0.22) as usize).max(3) | 1;
     let smoothed = boxcar_same(&field.data.video.demod_05, window);
 
-    let (sync_est, blank_est) = estimates.unwrap_or_else(|| level_estimates(&smoothed));
+    let (sync_est, blank_est) = estimates.unwrap_or_else(|| level_estimates(&smoothed, spec.baseband.is_some()));
 
     let hsync_width = |&(fall, rise): &(usize, usize)| {
         let width = (rise - fall) as f64;
