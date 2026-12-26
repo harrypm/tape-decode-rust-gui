@@ -131,7 +131,7 @@ the capture, profile, params JSON, frequency, input format, thread, overwrite
 and debug fields with the video decode (`guided` in `_refresh_tool_state`)
 and has options of its own: the last page of every place in
 `option_stacks`, whose earlier pages hold the video decode's options (a
-tape page and, in four places, a CVBS page; a blank one beside the detect
+tape page and, in four places, a CVBS page; Decode HiFi beside the detect
 checkbox). `_refresh_tool_state` turns every place to the page of the
 selected tool and profile. The HiFi captions carry no flags (the tooltips
 name them) and the HiFi dropdowns have a short minimum contents length,
@@ -175,11 +175,24 @@ the form's capture unless it is decoding.
   standard input, on which `--stop-on-stdin-close` finishes the files; a
   decoder still running 20 s later is killed.
 - The preview plays through `AudioOutput`, a `QAudioSink`, at 44100 Hz
-  (Betamax HiFi 48000 Hz), from a queue of at most two half-second blocks.
-  "Preview with decode" drops the oldest block when the decode outruns the
-  playback; "Preview real-time" and "Preview only" hold the decoder back
-  instead. A preview decodes without spectral noise reduction and fine
-  tuning, and "Preview only" decodes to `-` in stereo.
+  (Betamax HiFi 48000 Hz). Every sample the decoder sends goes into a
+  `PreviewSpool` and from there to the device as it has room
+  (`_feed_output`), so all of the audio is heard at the speed it was
+  recorded. "Preview real-time" and "Preview only" keep the spool in memory
+  and stop taking audio from the decoder once `PREVIEW_AHEAD_SECONDS` wait
+  (`_decoder_held`), which holds the decoder as Pause does. "Preview with
+  decode" never holds it: its spool is a temporary file beside the output
+  file, and playing goes on after the decoder has ended (`_decode_speed` is
+  set from then on). Playing starts with `PREVIEW_START_SECONDS` of audio
+  waiting and, after running dry, with `PREVIEW_REFILL_SECONDS`. A preview
+  decodes without spectral noise reduction and fine tuning, and "Preview
+  only" decodes to `-` in stereo.
+- The capture's sample format is not a control: `capture_input_format`
+  takes FLAC from the file's first bytes, else the extension's format
+  (`decode_detect`), else `u8`.
+- `HifiDecodeWindow(embedded=True)` is the same window as a panel: no input
+  file row, the sections in a scroll area, no fixed size. The launcher's
+  HiFi decoder tab is one (below).
 - `PlotWindow` draws the shelf filters of `hifi/design.rs` with QPainter
   (`low_shelf_db`, `high_shelf_db`).
 - Folding a section resizes the window (`resize_window`); its width is the
@@ -190,11 +203,39 @@ the form's capture unless it is decoding.
 `scripts/dev/check_hifi_window.py` checks the standards against the Rust
 source, that no control is cut off, and the commands of the controls; with
 `--capture FILE` it also decodes through the window (Play, Pause, Stop and
-both previews, with a stand-in for the audio output):
+the three previews, with a stand-in for the audio output that keeps what it
+is given: a preview must hand it the 16-bit audio of a decode at the preview
+rate, sample for sample):
 
 ```bash
 QT_QPA_PLATFORM=offscreen python3 scripts/dev/check_hifi_window.py --capture VHS_NTSC_hifi_rf_10msps.flac
 ```
+
+## HiFi decoder tab
+
+Video8, Hi8 and Betamax HiFi record their FM audio in the video's capture
+(`FM_AUDIO_WITH_VIDEO`, the profile's `fm_audio_channels.system`). For those
+profiles the decode tool enables **Decode HiFi**, which sits in the video
+page of the place beside the detect checkbox.
+
+- The form is the first page of `pages`, a `QStackedWidget` under `tab_bar`,
+  a `QTabBar` hidden while it has one tab: the form's geometry is what it was
+  without them. `_refresh_hifi_tab`, called from `_refresh_tool_state`, adds
+  and removes the second tab; a tab whose decode is running stays until it
+  ends (`transportChanged` refreshes the form).
+- The page holds **Decode with the video** and the panel
+  (`_create_hifi_page`). `_give_hifi_panel` hands the panel the capture, the
+  format and TV standard of the profile, a typed sample rate and the audio
+  file of the output base, each when it changes (`_hifi_given`), so a value
+  set on the tab afterwards stays. Nothing is handed over during a decode.
+- `_launch_selected_tool` starts the panel's decode (`start_decode`) before
+  the video decode's terminal, and neither when the panel did not start. A
+  terminal that cannot be opened stops the panel again. The launcher's
+  `closeEvent` ends a running panel decode with its file finished.
+
+`check_launcher_layout.py` checks the offer, the tab and the launch, and with
+`--capture FILE` (a Video8, Hi8 or Betamax HiFi capture) that Launch decodes
+the audio in the tab to the file the CLI writes.
 
 ## Screenshots
 
@@ -207,7 +248,8 @@ python3 scripts/dev/render_launcher_screenshots.py --version 4.3.0
 It renders off-screen in the launcher's own dark theme (needs a built
 `tape-decode` for the profile list), and paints the open Format dropdown and
 Update menu onto the window image; the fourth image is the form with the
-`hifi-decode` tool selected, the fifth the HiFi-Decode window. Re-run it after a visible form change and
+`hifi-decode` tool selected, the fifth the HiFi-Decode window, the sixth the
+HiFi decoder tab of a Hi8 capture. Re-run it after a visible form change and
 attach the images to the release.
 
 ## Build selection (x86-64 levels)

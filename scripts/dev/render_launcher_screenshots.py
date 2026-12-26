@@ -9,6 +9,8 @@ docs/images/:
 - launcher-hifi-dark.png: the hifi-decode tool on a VHS PAL HiFi capture;
 - launcher-hifi-window-dark.png: the HiFi-Decode window on that capture, its
   expander controls open.
+- launcher-hifi-tab-dark.png: Decode HiFi ticked for a Hi8 capture, the HiFi
+  decoder tab in front.
 
 Open dropdowns and menus are separate windows, so they are painted onto the
 window image at their anchor. Needs a built tape-decode for the profile list.
@@ -115,7 +117,18 @@ pump(1.0)
 hifi.grab().save(str(args.out / "launcher-hifi-window-dark.png"))
 hifi.close()
 
+window.tool_combo.setCurrentIndex(0)
+window.input_edit.setText("/captures/Hi8_PAL_SP_Holiday_Tape_03_40msps.flac")
+pump(2.0)
+window.decode_hifi_check.setChecked(True)
+pump(0.5)
+window.tab_bar.setCurrentIndex(1)
+window._hifi_panel.threads_spinbox.setValue(8)
+pump(1.0)
+window.grab().save(str(args.out / "launcher-hifi-tab-dark.png"))
+
 print(
     f"wrote {args.out}/launcher-dark.png, launcher-format-dark.png, "
-    "launcher-update-menu-dark.png, launcher-hifi-dark.png, launcher-hifi-window-dark.png"
+    "launcher-update-menu-dark.png, launcher-hifi-dark.png, launcher-hifi-window-dark.png, "
+    "launcher-hifi-tab-dark.png"
 )
