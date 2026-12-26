@@ -3,8 +3,9 @@
 
 File rows, option sections that fold away, dials with a text box each and
 transport buttons. Play decodes the capture's FM audio to a file with
-`tape-decode hifi-decode`; Preview also plays the audio while it decodes;
-Pause holds the decode; Stop ends it with the file finished.
+`tape-decode hifi-decode`; Preview also plays all of the audio at the speed
+it was recorded; Pause holds the decode; Stop ends it with the file finished.
+The window also serves as a panel inside another window.
 """
 from __future__ import annotations
 
@@ -27,7 +28,6 @@ from typing import Callable, Optional
 from decode_detect import FORMAT_LABELS, detect
 from decode_runtime import (
     MICROARCH_AUTO,
-    RAW_SAMPLE_BYTES,
     build_tape_decode_command,
     child_environment,
     flac_streaminfo,
@@ -68,6 +68,7 @@ try:
         QMainWindow,
         QMessageBox,
         QPushButton,
+        QScrollArea,
         QSizePolicy,
         QSpinBox,
         QVBoxLayout,
@@ -109,7 +110,8 @@ INPUT_RATES = (
     ("10cxadc3 (17.9)", 17.9),
 )
 INPUT_RATE_OTHER = "Other"
-INPUT_FORMATS = (*RAW_SAMPLE_BYTES, "flac")
+# The sample format of a raw capture whose name states none: tape-decode's own.
+DEFAULT_INPUT_FORMAT = "u8"
 
 # (label, --audio-mode value)
 AUDIO_MODES = (
@@ -139,9 +141,13 @@ PREVIEW_REAL_TIME = 1
 PREVIEW_ONLY = 2
 PREVIEW_MODES = ("Preview with decode", "Preview real-time", "Preview only")
 
-# Preview audio is queued in pieces this long, and this many wait at most.
-PREVIEW_BLOCK_SECONDS = 0.5
-PREVIEW_QUEUE_BLOCKS = 2
+# A preview that holds the decoder to the playback decodes this far ahead of
+# what is heard.
+PREVIEW_AHEAD_SECONDS = 30.0
+# Playing starts with this much audio waiting, and starts again with this
+# much after the decoder fell behind.
+PREVIEW_START_SECONDS = 1.0
+PREVIEW_REFILL_SECONDS = 5.0
 
 POLL_MILLISECONDS = 20
 # Longest wait for the audio device to play out what a preview ended with.
@@ -267,6 +273,18 @@ def _differs(value: float, standard: float) -> bool:
 
 def writes_file(settings: HifiSettings, preview: bool) -> bool:
     return not (preview and settings.preview_mode == PREVIEW_ONLY)
+
+
+def capture_input_format(path: str) -> str:
+    """The sample format of a capture: FLAC by its first bytes, else what its
+    extension states, else unsigned 8-bit."""
+    try:
+        with open(path, "rb") as stream:
+            if stream.read(4) == b"fLaC":
+                return "flac"
+    except OSError:
+        pass
+    return detect(path, []).input_format or DEFAULT_INPUT_FORMAT
 
 
 def output_targets(settings: HifiSettings) -> list[str]:
@@ -533,6 +551,65 @@ class WavStream:
         return b""
 
 
+class PreviewSpool:
+    """Audio decoded and not yet played, in the order it was decoded. It
+    waits in memory, or in a temporary file of `directory` when a whole
+    decode may wait."""
+
+    def __init__(self, directory: Optional[str] = None):
+        self._file = None
+        if directory is not None:
+            try:
+                self._file = tempfile.TemporaryFile(prefix="hifi_preview_", suffix=".tmp", dir=directory)
+            except OSError:
+                self._file = tempfile.TemporaryFile(prefix="hifi_preview_", suffix=".tmp")
+        self._chunks: deque = deque()
+        self._written = 0
+        self._taken = 0
+
+    def waiting(self) -> int:
+        """Bytes written and not yet read."""
+        return self._written - self._taken
+
+    def write(self, data: bytes) -> None:
+        if self._file is not None:
+            self._file.seek(self._written)
+            self._file.write(data)
+        else:
+            self._chunks.append(data)
+        self._written += len(data)
+
+    def read(self, size: int) -> bytes:
+        """The next `size` bytes, or all that wait when they are fewer."""
+        size = min(size, self.waiting())
+        if size <= 0:
+            return b""
+        if self._file is not None:
+            self._file.seek(self._taken)
+            data = self._file.read(size)
+        else:
+            parts = []
+            needed = size
+            while needed:
+                head = self._chunks[0]
+                if len(head) <= needed:
+                    parts.append(self._chunks.popleft())
+                    needed -= len(head)
+                else:
+                    parts.append(head[:needed])
+                    self._chunks[0] = head[needed:]
+                    needed = 0
+            data = b"".join(parts)
+        self._taken += len(data)
+        return data
+
+    def close(self) -> None:
+        if self._file is not None:
+            self._file.close()
+        self._file = None
+        self._chunks.clear()
+
+
 class AudioOutput:
     """The default audio output device, taking 16-bit stereo. `error` says
     why nothing plays when it could not be opened."""
@@ -632,14 +709,20 @@ WINDOW_STYLE = """
         background-color: #333;
         color: #eee;
     }
-    QDial, QLineEdit, QCheckBox, QComboBox, QPushButton, QSpinBox {
+    QDial, QLineEdit, QComboBox, QPushButton, QSpinBox {
         background-color: #555;
         color: #eee;
         border: 1px solid #777;
     }
-    QLineEdit:disabled, QCheckBox:disabled, QComboBox:disabled, QPushButton:disabled, QSpinBox:disabled {
+    QLineEdit:disabled, QComboBox:disabled, QPushButton:disabled, QSpinBox:disabled {
         color: #999;
         border: 1px solid #5a5a5a;
+    }
+    QCheckBox {
+        color: #eee;
+    }
+    QCheckBox:disabled {
+        color: #999;
     }
     QDial {
         min-width: 50px;
@@ -1019,34 +1102,50 @@ class PlotWindow(QWidget):
 
 
 class HifiDecodeWindow(QMainWindow):
-    """The HiFi-Decode window. `level` gives the build of tape-decode to run."""
+    """The HiFi-Decode window. `level` gives the build of tape-decode to run.
+
+    `embedded` makes it a panel of another window, which names the capture:
+    it has no input file row, takes the size it is given and scrolls its
+    sections between the output file and the transport buttons."""
+
+    # The transport state the buttons now show.
+    transportChanged = pyqtSignal(int)
 
     def __init__(
         self,
         input_file: str = "",
         level: Callable[[], str] = lambda: MICROARCH_AUTO,
         title: str = "HiFi Decode",
+        embedded: bool = False,
     ):
         super().__init__()
         self._level = level
+        self._embedded = embedded
         self._transport_state = STOP_STATE
         self._sections: list[CollapsibleSection] = []
         self._standard_carriers: dict = {}
         self._input_rate_mhz = 40.0
         self._last_input_path = ""
+        self._input_formats: dict = {}
+        # Whether the output file was named by hand since the capture was set.
+        self.output_chosen = False
 
         # The decode in progress.
         self._process: Optional[DecodeProcess] = None
         self._run_preview = False
         self._run_to_file = True
-        self._run_drop_oldest = True
+        # Whether the preview holds the decoder to what has been heard.
+        self._run_held = False
         self._run_input = ""
         self._run_output = ""
         self._stop_requested = False
         self._stop_deadline = 0.0
         self._paused = False
         self._audio_ended = False
+        # Set once the decoder has ended by itself: its speed over the decode.
+        self._decode_speed: Optional[float] = None
         self._wav = WavStream()
+        self._audio_bytes = 0
         self._frames = 0
         self._total_seconds: Optional[float] = None
         self._started = 0.0
@@ -1056,13 +1155,16 @@ class HifiDecodeWindow(QMainWindow):
         self._phase = ""
         self._output: Optional[AudioOutput] = None
         self._output_note = ""
-        self._block = bytearray()
-        self._play_queue: deque = deque()
-        self._playing: Optional[memoryview] = None
+        self._spool: Optional[PreviewSpool] = None
+        self._unplayed = b""
+        self._played_bytes = 0
+        self._buffering = False
         self._played_deadline = 0.0
         self._last_status = 0.0
 
         self.setWindowTitle(title)
+        if embedded:
+            self.setWindowFlags(Qt.WindowType.Widget)
         self.central_widget = QWidget(self)
         self.setCentralWidget(self.central_widget)
         self.central_widget.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Minimum)
@@ -1071,6 +1173,17 @@ class HifiDecodeWindow(QMainWindow):
         self.main_layout.setSpacing(2)
 
         self._build_file_rows()
+        sections_layout = self.main_layout
+        if embedded:
+            holder = QWidget()
+            sections_layout = QVBoxLayout(holder)
+            sections_layout.setContentsMargins(0, 0, 0, 0)
+            sections_layout.setSpacing(2)
+            self.sections_area = QScrollArea(self)
+            self.sections_area.setWidgetResizable(True)
+            self.sections_area.setFrameShape(QFrame.Shape.NoFrame)
+            self.sections_area.setWidget(holder)
+            self.main_layout.addWidget(self.sections_area, 1)
         for build in (
             self._build_input_options_section,
             self._build_format_options_section,
@@ -1080,8 +1193,10 @@ class HifiDecodeWindow(QMainWindow):
         ):
             for section in build():
                 self._sections.append(section)
-                self.main_layout.addWidget(section)
+                sections_layout.addWidget(section)
                 section.toggled.connect(lambda: self.resize_window("v"))
+        if embedded:
+            sections_layout.addStretch(1)
         self.main_layout.addLayout(self._build_transport_controls())
         self.status_label = QLabel("")
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -1096,8 +1211,9 @@ class HifiDecodeWindow(QMainWindow):
             )
         )
         self._show_transport(STOP_STATE)
-        self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowMaximizeButtonHint)
-        self.setAcceptDrops(True)
+        if not embedded:
+            self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowMaximizeButtonHint)
+            self.setAcceptDrops(True)
 
         self._timer = QTimer(self)
         self._timer.setInterval(POLL_MILLISECONDS)
@@ -1111,12 +1227,19 @@ class HifiDecodeWindow(QMainWindow):
             section.set_collapsed(section.default_collapsed)
         if input_file:
             self.set_input_file(input_file)
-        self._set_status("Select a capture, then ▶ to decode it or Preview to listen while it decodes.")
+        self._set_status(
+            "▶ decodes the capture, Preview plays it while it decodes."
+            if embedded
+            else "Select a capture, then ▶ to decode it or Preview to listen while it decodes."
+        )
 
     # -------------------------------------------------------------- layout
 
     def resize_window(self, axis: str = "hv") -> None:
-        """Fix the window at the size its contents need."""
+        """Fix the window at the size its contents need. A panel takes the
+        size its place gives it."""
+        if self._embedded:
+            return
         self.main_layout.activate()
         self.layout().invalidate()
         if "h" in axis:
@@ -1128,6 +1251,10 @@ class HifiDecodeWindow(QMainWindow):
         self.file_input_label = QLabel("Input file")
         self.file_input_textbox = QLineEdit(self)
         self.file_input_textbox.setPlaceholderText("Select, type or drag & drop the RF capture file here")
+        self.file_input_textbox.setToolTip(
+            "The RF capture. Its sample format is found by itself: FLAC by its content, else by the\n"
+            "extension (.u8 .r8 .s8 .s16 .u16 .r16 .f32), else unsigned 8-bit."
+        )
         # A drop anywhere on the window sets the capture, also on this box.
         self.file_input_textbox.setAcceptDrops(False)
         self.file_input_textbox.editingFinished.connect(self._on_input_editing_finished)
@@ -1140,6 +1267,7 @@ class HifiDecodeWindow(QMainWindow):
             "The audio file: FLAC 24-bit, or WAV 16-bit when the name ends in .wav.\n"
             "The dual mono modes write _channel_1 and _channel_2 files."
         )
+        self.file_output_textbox.textEdited.connect(self._on_output_chosen)
         self.file_output_button = QPushButton("Browse", self)
         self.file_output_button.clicked.connect(self._on_file_output_button_clicked)
 
@@ -1160,6 +1288,12 @@ class HifiDecodeWindow(QMainWindow):
             row.addWidget(textbox, 1)
             row.addWidget(button)
             self.main_layout.addLayout(row)
+        if self._embedded:
+            for widget in (self.file_input_label, self.file_input_textbox, self.file_input_button):
+                widget.hide()
+
+    def _on_output_chosen(self) -> None:
+        self.output_chosen = True
 
     def _build_transport_controls(self) -> QHBoxLayout:
         layout = QHBoxLayout()
@@ -1195,14 +1329,6 @@ class HifiDecodeWindow(QMainWindow):
         )
         self.input_samplerate_combo.activated.connect(self._on_input_samplerate_activated)
         row, _label = _labelled_row("Input Sample Rate (MHz)", self.input_samplerate_combo)
-        section.inner_layout.addLayout(row)
-
-        self.input_format_combo = QComboBox(self)
-        self.input_format_combo.addItems(INPUT_FORMATS)
-        self.input_format_combo.setToolTip(
-            "The capture's sample format (--input-format), taken from the file name's extension."
-        )
-        row, _label = _labelled_row("Input Format", self.input_format_combo)
         section.inner_layout.addLayout(row)
 
         cpus = os.cpu_count() or 1
@@ -1376,9 +1502,11 @@ class HifiDecodeWindow(QMainWindow):
         self.preview_mode_combo = QComboBox(self)
         self.preview_mode_combo.addItems(PREVIEW_MODES)
         self.preview_mode_combo.setToolTip(
-            "Preview with decode: decode to file + play at 1x real-time (smooth)\n"
-            "Preview real-time: decode to file + play at decode speed (fast)\n"
-            "Preview only: play at decode speed, no file output (quick scrubbing)"
+            "Every mode plays all of the audio at 1x real-time.\n"
+            "Preview with decode: decode to file at full speed + play from the start behind it\n"
+            "  (the audio waits in a temporary file beside the output, about 10 MB a minute)\n"
+            f"Preview real-time: decode to file as it plays, up to {PREVIEW_AHEAD_SECONDS:g} s ahead\n"
+            "Preview only: as real-time, no file output"
         )
         row, _label = _labelled_row("Preview Mode", self.preview_mode_combo)
         section.inner_layout.addLayout(row)
@@ -1456,7 +1584,7 @@ class HifiDecodeWindow(QMainWindow):
             input_file=self.file_input_textbox.text().strip(),
             output_file=self.file_output_textbox.text().strip(),
             input_rate_mhz=self._input_rate_mhz,
-            input_format=self.input_format_combo.currentText(),
+            input_format=self._input_format(self.file_input_textbox.text().strip()),
             threads=self.threads_spinbox.value(),
             standard=self.standard_combo.currentText(),
             format=self.format_combo.currentText(),
@@ -1489,6 +1617,12 @@ class HifiDecodeWindow(QMainWindow):
             audio_rate=int(self.sample_rate_combo.currentText()),
             preview_mode=self.preview_mode_combo.currentIndex(),
         )
+
+    def _input_format(self, path: str) -> str:
+        """The capture's sample format, looked up once for a path."""
+        if path not in self._input_formats:
+            self._input_formats[path] = capture_input_format(path)
+        return self._input_formats[path]
 
     def _apply_carriers(self) -> None:
         """Show the carriers and deviations of the format and standard."""
@@ -1602,15 +1736,15 @@ class HifiDecodeWindow(QMainWindow):
         header state."""
         self.file_input_textbox.setText(file_name)
         self._last_input_path = file_name
+        self._input_formats.clear()
         if not file_name:
             return
         root, _extension = os.path.splitext(file_name)
         self.file_output_textbox.setText(f"{root}{OUTPUT_FILE_SUFFIX}")
+        self.output_chosen = False
 
         found = detect(file_name, [])
-        if found.input_format:
-            self.input_format_combo.setCurrentText(found.input_format)
-        header = flac_streaminfo(file_name) if found.input_format == "flac" else None
+        header = flac_streaminfo(file_name) if self._input_format(file_name) == "flac" else None
         if header is not None and round(header[0] * 1000) in (44100, 48000):
             # RF FLAC states its rate in kHz; these two are audio rates.
             if self.isVisible():
@@ -1690,6 +1824,7 @@ class HifiDecodeWindow(QMainWindow):
         )
         if file_name and os.path.isdir(os.path.dirname(file_name)):
             self.file_output_textbox.setText(file_name)
+            self.output_chosen = True
 
     # ----------------------------------------------------------- transport
 
@@ -1707,6 +1842,18 @@ class HifiDecodeWindow(QMainWindow):
                 button.setStyleSheet(f"QPushButton {{ background-color: {lit[1]}; color: #000; }}")
             else:
                 button.setStyleSheet("QPushButton { background-color: #555; color: #eee; }")
+        self.transportChanged.emit(state)
+
+    def busy(self) -> bool:
+        """Whether a decode is running, held or being ended."""
+        return self._process is not None
+
+    def start_decode(self, confirm_overwrite: bool = True) -> bool:
+        """Decode to the output file as ▶ does. False when nothing started."""
+        if self._process is not None:
+            return False
+        self._start(preview=False, confirm_overwrite=confirm_overwrite)
+        return self._process is not None
 
     def _set_status(self, text: str) -> None:
         self.status_label.setText(text)
@@ -1789,7 +1936,7 @@ class HifiDecodeWindow(QMainWindow):
             return
         self._start(preview)
 
-    def _start(self, preview: bool) -> None:
+    def _start(self, preview: bool, confirm_overwrite: bool = True) -> None:
         try:
             settings = self.get_values()
         except ValueError as error:
@@ -1833,7 +1980,7 @@ class HifiDecodeWindow(QMainWindow):
                     QMessageBox.Icon.Critical,
                 )
                 return
-        elif not self._confirm_overwrite(output_targets(settings)):
+        elif confirm_overwrite and not self._confirm_overwrite(output_targets(settings)):
             return
 
         working_directory = os.path.dirname(settings.output_file if to_file else settings.input_file)
@@ -1847,13 +1994,15 @@ class HifiDecodeWindow(QMainWindow):
         self._process = process
         self._run_preview = preview
         self._run_to_file = to_file
-        self._run_drop_oldest = settings.preview_mode == PREVIEW_WITH_DECODE
+        self._run_held = preview and settings.preview_mode != PREVIEW_WITH_DECODE
         self._run_input = settings.input_file
         self._run_output = settings.output_file if to_file else ""
         self._stop_requested = False
         self._paused = False
         self._audio_ended = False
+        self._decode_speed = None
         self._wav = WavStream()
+        self._audio_bytes = 0
         self._frames = 0
         self._started = time.monotonic()
         self._paused_seconds = 0.0
@@ -1861,9 +2010,10 @@ class HifiDecodeWindow(QMainWindow):
         self._phase = ""
         self._output = None
         self._output_note = ""
-        self._block = bytearray()
-        self._play_queue.clear()
-        self._playing = None
+        self._spool = None
+        self._unplayed = b""
+        self._played_bytes = 0
+        self._buffering = True
         self._played_deadline = 0.0
         samples = input_sample_count(settings.input_file, settings.input_format)
         self._total_seconds = samples / (settings.input_rate_mhz * 1e6) if samples else None
@@ -1888,18 +2038,17 @@ class HifiDecodeWindow(QMainWindow):
         if self._output is not None:
             self._output.close()
         self._output = None
-        self._play_queue.clear()
-        self._playing = None
-        self._block = bytearray()
+        if self._spool is not None:
+            self._spool.close()
+        self._spool = None
+        self._unplayed = b""
 
-    def _queue_preview_block(self, block: bytes) -> None:
-        """Queue a piece of audio for playing. A full queue loses its oldest
-        piece, or else the new one."""
-        if len(self._play_queue) >= PREVIEW_QUEUE_BLOCKS:
-            if not self._run_drop_oldest:
-                return
-            self._play_queue.popleft()
-        self._play_queue.append(block)
+    def _audio_byte_rate(self) -> int:
+        return self._wav.sample_rate * self._wav.frame_bytes
+
+    def _played_seconds(self) -> float:
+        rate = self._audio_byte_rate()
+        return self._played_bytes / rate if rate else 0.0
 
     def _take_audio(self, chunk: bytes) -> None:
         samples = self._wav.feed(chunk)
@@ -1908,8 +2057,9 @@ class HifiDecodeWindow(QMainWindow):
         frame_bytes = self._wav.frame_bytes
         if frame_bytes == 0:
             raise ValueError("the decoder's audio stream states no sample format")
+        self._audio_bytes += len(samples)
+        self._frames = self._audio_bytes // frame_bytes
         if not self._run_preview or self._stop_requested:
-            self._frames += len(samples) // frame_bytes
             return
         if self._output is None and not self._output_note:
             output = self._open_output(self._wav.sample_rate)
@@ -1917,32 +2067,52 @@ class HifiDecodeWindow(QMainWindow):
                 self._output_note = f"Preview playback is not available: {output.error}."
             else:
                 self._output = output
-        self._frames += len(samples) // frame_bytes
-        if self._output is None:
+                # Audio a decode at full speed leaves unheard waits beside
+                # the file it writes.
+                self._spool = PreviewSpool(None if self._run_held else os.path.dirname(self._run_output))
+        if self._spool is None:
             return
-        self._block += samples
-        block_bytes = int(self._wav.sample_rate * PREVIEW_BLOCK_SECONDS) * frame_bytes
-        while len(self._block) >= block_bytes:
-            self._queue_preview_block(bytes(self._block[:block_bytes]))
-            del self._block[:block_bytes]
+        try:
+            self._spool.write(samples)
+        except OSError as error:
+            self._close_output()
+            self._output_note = f"Preview playback stopped: {error}."
+
+    def _decoder_held(self) -> bool:
+        """Whether the preview has as much audio waiting as it decodes ahead."""
+        return (
+            self._run_held
+            and self._spool is not None
+            and self._spool.waiting() >= int(PREVIEW_AHEAD_SECONDS * self._audio_byte_rate())
+        )
 
     def _feed_output(self) -> None:
-        output = self._output
-        if output is None or self._paused:
+        """Hand the audio device what it has room for. Playing waits for a
+        start of audio, and again after the decoder fell behind."""
+        output, spool = self._output, self._spool
+        if output is None or spool is None or self._paused:
             return
         frame_bytes = self._wav.frame_bytes
+        if self._buffering:
+            wanted = PREVIEW_REFILL_SECONDS if self._played_bytes else PREVIEW_START_SECONDS
+            short = spool.waiting() < int(wanted * self._audio_byte_rate())
+            # A held decoder sends no more: what waits is all there will be.
+            if short and not self._audio_ended and not self._decoder_held():
+                return
+            self._buffering = False
         while True:
-            if self._playing is None:
-                if not self._play_queue:
-                    return
-                self._playing = memoryview(self._play_queue.popleft())
-            free = output.free_bytes() // frame_bytes * frame_bytes
-            if free <= 0:
-                return
-            written = output.write(bytes(self._playing[:free]))
+            if not self._unplayed:
+                room = min(output.free_bytes(), spool.waiting()) // frame_bytes * frame_bytes
+                if room <= 0:
+                    break
+                self._unplayed = spool.read(room)
+            written = output.write(self._unplayed)
             if written <= 0:
-                return
-            self._playing = self._playing[written:] if written < len(self._playing) else None
+                break
+            self._played_bytes += written
+            self._unplayed = self._unplayed[written:]
+        if not self._unplayed and spool.waiting() < frame_bytes and not self._audio_ended:
+            self._buffering = True
 
     def _poll(self) -> None:
         process = self._process
@@ -1960,17 +2130,14 @@ class HifiDecodeWindow(QMainWindow):
                     self._phase = "Normalizing…"
 
         if not self._paused:
-            while not self._audio_ended:
+            # Audio left in the decoder's pipe holds the decoder.
+            while not self._audio_ended and not self._decoder_held():
                 try:
                     chunk = process.audio.get_nowait()
                 except queue.Empty:
                     break
                 if chunk is None:
                     self._audio_ended = True
-                    if self._output is not None and self._block:
-                        usable = len(self._block) // self._wav.frame_bytes * self._wav.frame_bytes
-                        self._queue_preview_block(bytes(self._block[:usable]))
-                        self._block = bytearray()
                     break
                 try:
                     self._take_audio(chunk)
@@ -1982,14 +2149,18 @@ class HifiDecodeWindow(QMainWindow):
         if self._stop_requested and time.monotonic() > self._stop_deadline:
             process.kill()
         if self._audio_ended and process.exit_code() is not None:
+            if self._decode_speed is None and not self._stop_requested:
+                self._decode_speed = self._decoded_seconds() / self._elapsed()
             # A preview ends once its last audio has been heard.
-            queued = self._output is not None and (self._playing is not None or bool(self._play_queue))
+            queued = self._spool is not None and (
+                bool(self._unplayed) or self._spool.waiting() >= max(1, self._wav.frame_bytes)
+            )
             if not queued and self._played_deadline == 0.0:
                 self._played_deadline = time.monotonic() + PREVIEW_TAIL_SECONDS
             heard = not queued and (
                 self._output is None or not self._output.playing() or time.monotonic() > self._played_deadline
             )
-            if heard or self._stop_requested:
+            if heard or self._stop_requested or process.exit_code() != 0:
                 self._finish()
                 return
         self._update_status()
@@ -2001,16 +2172,32 @@ class HifiDecodeWindow(QMainWindow):
         self._last_status = now
         if self._stop_requested:
             return
-        position = self._decoded_seconds()
-        text = "Paused at" if self._paused else ("Previewing" if self._run_preview else "Decoding")
-        if self._phase and self._audio_ended:
+        decoded = self._decoded_seconds()
+        playing = self._run_preview and self._spool is not None
+        position = self._played_seconds() if playing else decoded
+        if self._paused:
+            text = "Paused at"
+        elif playing:
+            text = "Buffering at" if self._buffering else "Previewing"
+        else:
+            text = "Previewing" if self._run_preview else "Decoding"
+        if self._phase and self._audio_ended and not playing:
             text = self._phase
         else:
             text += f" {clock_text(position)}"
             if self._total_seconds:
                 text += f" of {clock_text(self._total_seconds)} ({min(100.0, 100.0 * position / self._total_seconds):.0f} %)"
-            if position > 0.0 and not self._paused:
-                text += f"  ·  {position / self._elapsed():.1f}× real time"
+            if playing and not self._run_held:
+                if self._decode_speed is not None:
+                    text += "  ·  the file is decoded"
+                elif self._audio_ended:
+                    text += f"  ·  {self._phase or 'finishing the file'}"
+                else:
+                    text += f"  ·  decoded to {clock_text(decoded)}"
+            elif playing and self._buffering and self._played_bytes and not self._paused:
+                text += "  ·  the decode runs slower than real time"
+            elif not playing and decoded > 0.0 and not self._paused:
+                text += f"  ·  {decoded / self._elapsed():.1f}× real time"
         if self._output_note:
             text += f"  ·  {self._output_note}"
         self._set_status(text)
@@ -2018,12 +2205,16 @@ class HifiDecodeWindow(QMainWindow):
     def _finish(self) -> None:
         process, self._process = self._process, None
         self._timer.stop()
+        played = self._played_seconds()
+        heard = self._run_preview and self._spool is not None
         self._close_output()
         code = process.exit_code()
-        stopped = self._stop_requested
+        # A preview stopped after its decode ended has its whole file.
+        stopped = self._stop_requested and self._decode_speed is None
+        cut_short = self._stop_requested and not stopped
         was_preview = self._run_preview
         position = self._decoded_seconds()
-        speed = position / self._elapsed()
+        speed = self._decode_speed if self._decode_speed is not None else position / self._elapsed()
         self._paused = False
         self._stop_requested = False
         self._show_transport(STOP_STATE)
@@ -2036,7 +2227,12 @@ class HifiDecodeWindow(QMainWindow):
         elif stopped:
             self._set_status(f"Stopped at {clock_text(position)}.")
         elif code == 0:
-            self._set_status(f"Finished: {clock_text(position)} of audio decoded at {speed:.1f}× real time.")
+            text = f"Finished: {clock_text(position)} of audio decoded at {speed:.1f}× real time."
+            if cut_short:
+                text += f" Preview stopped at {clock_text(played)}."
+            elif heard and self._run_held:
+                text = f"Finished: {clock_text(position)} of audio previewed."
+            self._set_status(text)
             if not was_preview:
                 message = f"Decode of {os.path.basename(self._run_input)} finished."
                 if warnings:
@@ -2048,21 +2244,26 @@ class HifiDecodeWindow(QMainWindow):
             self._set_status("The decode failed.")
             self.generic_message_box("Decode Failed", reason, QMessageBox.Icon.Critical, details=log)
 
-    def closeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+    def shutdown(self) -> None:
+        """End a decode in progress with its file finished."""
         process = self._process
-        if process is not None:
-            # A decode in progress is ended with its file finished.
-            self._timer.stop()
-            self._close_output()
-            process.stop()
-            deadline = time.monotonic() + 5.0
-            while process.exit_code() is None and time.monotonic() < deadline:
-                try:
-                    process.audio.get(timeout=0.05)
-                except queue.Empty:
-                    pass
-            process.kill()
-            self._process = None
+        if process is None:
+            return
+        self._timer.stop()
+        self._close_output()
+        process.stop()
+        deadline = time.monotonic() + 5.0
+        while process.exit_code() is None and time.monotonic() < deadline:
+            try:
+                process.audio.get(timeout=0.05)
+            except queue.Empty:
+                pass
+        process.kill()
+        self._process = None
+        self._show_transport(STOP_STATE)
+
+    def closeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        self.shutdown()
         if self.weighting_deemphasis_plot is not None:
             self.weighting_deemphasis_plot.close()
         super().closeEvent(event)

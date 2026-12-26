@@ -5,7 +5,10 @@ Opens the window off-screen and checks that
 - its format standards are the decoder's (`CompanderParams::standard` and
   `FmAudioSystem::deviations` in the Rust source);
 - no control is cut off, in any format, with the sections folded and open;
-- the commands it builds from its controls are the expected ones.
+- the commands it builds from its controls are the expected ones;
+- a capture's sample format is found by itself;
+- a preview's audio waits in order, and playing waits for audio at the start
+  and after running dry.
 
 With `--capture`, a FLAC RF capture of at least 20 s whose name states its
 format and TV standard, it also decodes through the window with a built
@@ -13,7 +16,10 @@ tape-decode:
 - Play writes the file `tape-decode hifi-decode` writes;
 - Pause holds the decoder and what it resumed to is the same file;
 - Stop leaves a finished file holding the start of the audio;
-- Preview only plays audio at the preview rate and writes no file.
+- Preview only and Preview real-time play every sample with the decoder held
+  to the playback, the second writing the file as well;
+- Preview with decode decodes the file at full speed and plays every sample
+  behind it.
 
 Run from the repository root:
     QT_QPA_PLATFORM=offscreen python3 scripts/dev/check_hifi_window.py [--capture FILE]
@@ -27,6 +33,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import wave
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -247,31 +254,31 @@ except ValueError as error:
     check("Gain (db)" in str(error), "an empty value box is refused", str(error))
 window.close()
 
-# ------------------------------------------------------------------ decodes
-
-if args.capture is None:
-    print("no --capture given: the decodes through the window were not run")
-    sys.exit(1 if failures else 0)
-
-capture = str(args.capture.resolve())
-scratch = tempfile.TemporaryDirectory(prefix="hifi_window_check_")
-out = Path(scratch.name)
+# ----------------------------------------------------------------- playback
 
 
 class RecordingOutput:
-    """Stands in for the audio device: takes audio at the rate one plays it."""
+    """Stands in for the audio device: takes audio at `speed` times the rate
+    one plays it, and keeps it."""
 
-    def __init__(self, sample_rate: int):
+    def __init__(self, sample_rate: int, speed: float = 1.0):
         self.error = ""
         self.sample_rate = sample_rate
-        self.taken = 0
-        self._started = time.monotonic()
+        self.speed = speed
+        self.data = bytearray()
+        self._room = 0.0
+        self._last = time.monotonic()
 
     def free_bytes(self) -> int:
-        return max(0, int((time.monotonic() - self._started + 0.1) * self.sample_rate) * 4 - self.taken)
+        now = time.monotonic()
+        rate = self.sample_rate * 4 * self.speed
+        self._room = min(self._room + (now - self._last) * rate, 0.25 * rate)
+        self._last = now
+        return int(self._room)
 
     def write(self, data: bytes) -> int:
-        self.taken += len(data)
+        self._room -= len(data)
+        self.data += data
         return len(data)
 
     def playing(self) -> bool:
@@ -282,6 +289,79 @@ class RecordingOutput:
 
     def close(self) -> None:
         pass
+
+
+# A capture's sample format is found without a control for it.
+with tempfile.TemporaryDirectory(prefix="hifi_window_check_") as folder:
+    named = {"capture.bin": b"fLaC" + bytes(64), "capture.r16": bytes(64), "capture.raw": bytes(64), "capture.s16": bytes(64)}
+    for name, content in named.items():
+        Path(folder, name).write_bytes(content)
+    found = [gui.capture_input_format(str(Path(folder, name))) for name in named]
+check(
+    found == ["flac", "u16le", "u8", "s16le"] and not hasattr(window, "input_format_combo"),
+    "the capture's sample format is found by itself",
+    str(found),
+)
+
+# Audio waits in order, in memory and in a temporary file.
+pattern = bytes(range(256)) * 40
+spool_ok = True
+with tempfile.TemporaryDirectory(prefix="hifi_window_check_") as folder:
+    for directory in (None, folder):
+        spool = gui.PreviewSpool(directory)
+        read = bytearray()
+        position = 0
+        for step in range(1, 60):
+            spool.write(pattern[position:position + step * 37])
+            position += step * 37
+            read += spool.read(step * 11)
+        read += spool.read(len(pattern))
+        spool_ok = spool_ok and bytes(read) == pattern[:position] and spool.waiting() == 0
+        spool.close()
+    spool_ok = spool_ok and not os.listdir(folder)
+check(spool_ok, "the preview's audio waits in order and leaves no file")
+
+# Playing waits for a start of audio, plays all of it, and after running dry
+# waits for more than a start.
+window = gui.HifiDecodeWindow()
+rate_bytes = 44100 * 4
+window._wav.sample_rate, window._wav.frame_bytes, window._wav.in_data = 44100, 4, True
+window._run_preview = True
+window._buffering = True
+window._played_bytes = 0
+window._output = device = RecordingOutput(44100, speed=1000.0)
+window._spool = gui.PreviewSpool()
+
+
+def fed(seconds: float) -> int:
+    """Audio played after `seconds` more of it arrived."""
+    window._spool.write(bytes(int(seconds * rate_bytes)))
+    time.sleep(0.01)
+    for _turn in range(200):
+        window._feed_output()
+    return len(device.data)
+
+
+waits = fed(gui.PREVIEW_START_SECONDS / 2) == 0
+starts = fed(gui.PREVIEW_START_SECONDS / 2) == int(gui.PREVIEW_START_SECONDS * rate_bytes) and window._buffering
+played = len(device.data)
+refills = fed(gui.PREVIEW_START_SECONDS) == played and fed(gui.PREVIEW_REFILL_SECONDS) > played
+window._audio_ended = True
+played = len(device.data)
+ends = fed(0.1) == played + int(0.1 * rate_bytes) and not window._buffering
+check(waits and starts and refills and ends, "playing waits for audio at the start and after running dry", f"{waits} {starts} {refills} {ends}")
+window._output = window._spool = None
+window.close()
+
+# ------------------------------------------------------------------ decodes
+
+if args.capture is None:
+    print("no --capture given: the decodes through the window were not run")
+    sys.exit(1 if failures else 0)
+
+capture = str(args.capture.resolve())
+scratch = tempfile.TemporaryDirectory(prefix="hifi_window_check_")
+out = Path(scratch.name)
 
 
 def new_window(output: Path, threads: int) -> gui.HifiDecodeWindow:
@@ -383,35 +463,119 @@ flac_tool = subprocess.run(["flac", "-t", "-s", str(stopped)], capture_output=Tr
 check(flac_tool is not None and flac_tool.returncode == 0, "the stopped file passes flac -t")
 window.close()
 
-# Preview only: audio at the preview rate, no file.
-messages.clear()
+# What a preview plays: the 16-bit audio of a decode at the preview rate.
+preview_reference = out / "preview_reference.wav"
+command = build_tape_decode_command(
+    ["hifi-decode", "--profile", profile, "--input-format", "flac", "--audio-rate", "44100", capture, str(preview_reference)]
+)
+subprocess.run(command, check=True, capture_output=True, env=child_environment())
+with wave.open(str(preview_reference), "rb") as stream:
+    preview_audio = stream.readframes(stream.getnframes())
+preview_seconds = len(preview_audio) / (44100 * 4)
 gui.AudioOutput.unavailable_reason = staticmethod(lambda: "")
 outputs: list[RecordingOutput] = []
-window = new_window(out / "preview_only.flac", os.cpu_count() or 1)
-window._open_output = lambda rate: outputs.append(RecordingOutput(rate)) or outputs[-1]
-window.preview_mode_combo.setCurrentIndex(gui.PREVIEW_ONLY)
-window.on_preview_clicked()
+
+
+def previewing(output: Path, mode: int) -> gui.HifiDecodeWindow:
+    """A window previewing into a stand-in device that plays at real time."""
+    outputs.clear()
+    made = new_window(output, os.cpu_count() or 1)
+    made._open_output = lambda rate: outputs.append(RecordingOutput(rate)) or outputs[-1]
+    made.preview_mode_combo.setCurrentIndex(mode)
+    made.on_preview_clicked()
+    return made
+
+
+def lead_seconds(running: gui.HifiDecodeWindow) -> float:
+    """How far the audio taken from the decoder is ahead of the audio played."""
+    return (running._audio_bytes - len(outputs[0].data)) / (44100 * 4) if outputs else 0.0
+
+
+# Preview only: every sample at the speed it is played, the decoder held a
+# set time ahead, no file.
+messages.clear()
+ahead, gui.PREVIEW_AHEAD_SECONDS = gui.PREVIEW_AHEAD_SECONDS, 3.0
+window = previewing(out / "preview_only.flac", gui.PREVIEW_ONLY)
 lit = window.transport_state == gui.PREVIEW_STATE
+furthest = 0.0
+end = time.monotonic() + 6.0
+while time.monotonic() < end:
+    pump(0.05)
+    furthest = max(furthest, lead_seconds(window))
+held = window._process is not None and window._process.exit_code() is None and not window._audio_ended
+heard = len(outputs[0].data) / (44100 * 4) if outputs else 0.0
+status = window.status_label.text()
+if outputs:
+    outputs[0].speed = 40.0
 finished = wait_stopped(window)
 check(
-    lit and finished and len(outputs) == 1 and outputs[0].sample_rate == 44100 and outputs[0].taken > 44100 * 4
+    lit and held and 4.0 < heard < 7.0 and furthest < gui.PREVIEW_AHEAD_SECONDS + 1.0 and status.startswith("Previewing 0:00:0"),
+    "Preview only holds the decoder to the playback",
+    f"{heard:.1f} s heard after 6 s, at most {furthest:.1f} s ahead, {status}",
+)
+check(
+    finished and len(outputs) == 1 and outputs[0].sample_rate == 44100 and bytes(outputs[0].data) == preview_audio
     and not (out / "preview_only.flac").exists() and not messages,
-    "Preview only plays at the preview rate and writes no file",
-    f"{outputs[0].taken if outputs else 0} bytes, {window.status_label.text()}, {messages}",
+    "Preview only plays every sample and writes no file",
+    f"{len(outputs[0].data) if outputs else 0} of {len(preview_audio)} bytes, {window.status_label.text()}, {messages}",
 )
 window.close()
 
-# Preview with decode: audio and the file of a preview-rate decode.
-outputs.clear()
-window = new_window(out / "preview.flac", os.cpu_count() or 1)
-window._open_output = lambda rate: outputs.append(RecordingOutput(rate)) or outputs[-1]
-window.on_preview_clicked()
+# Preview real-time: the same, and the file of a decode at the preview rate.
+window = previewing(out / "preview_real_time.flac", gui.PREVIEW_REAL_TIME)
+pump(4.0)
+held = window._process is not None and window._process.exit_code() is None and lead_seconds(window) < gui.PREVIEW_AHEAD_SECONDS + 1.0
+if outputs:
+    outputs[0].speed = 40.0
 finished = wait_stopped(window)
-expected_frames = round(total_frames * 44100 / 48000)
+expected_frames = len(preview_audio) // 4
 check(
-    finished and len(outputs) == 1 and outputs[0].taken > 0 and abs(flac_frames(out / "preview.flac") - expected_frames) <= 1,
-    "Preview with decode plays and writes the file",
-    f"{flac_frames(out / 'preview.flac')} frames for {expected_frames}, {window.status_label.text()}",
+    held and finished and bytes(outputs[0].data) == preview_audio
+    and flac_frames(out / "preview_real_time.flac") == expected_frames and not messages,
+    "Preview real-time plays every sample and writes the file",
+    f"{flac_frames(out / 'preview_real_time.flac')} frames for {expected_frames}, {window.status_label.text()}, {messages}",
+)
+window.close()
+gui.PREVIEW_AHEAD_SECONDS = ahead
+
+# Preview with decode: the file is decoded at full speed while all of the
+# audio plays behind it.
+window = previewing(out / "preview.flac", gui.PREVIEW_WITH_DECODE)
+end = time.monotonic() + 120.0
+while window._decode_speed is None and window._process is not None and time.monotonic() < end:
+    pump(0.05)
+pump(0.5)
+decoded_first = window._process is not None and window._decode_speed is not None
+heard = len(outputs[0].data) / (44100 * 4) if outputs else 0.0
+file_frames = flac_frames(out / "preview.flac")
+status = window.status_label.text()
+if outputs:
+    outputs[0].speed = 40.0
+finished = wait_stopped(window)
+check(
+    decoded_first and heard < preview_seconds / 2 and file_frames == expected_frames and "the file is decoded" in status,
+    "Preview with decode decodes the file ahead of the playback",
+    f"{heard:.1f} of {preview_seconds:.1f} s heard, {file_frames} frames for {expected_frames}, {status}",
+)
+check(
+    finished and bytes(outputs[0].data) == preview_audio and not list(out.glob("hifi_preview_*")) and not messages,
+    "Preview with decode plays every sample",
+    f"{len(outputs[0].data) if outputs else 0} of {len(preview_audio)} bytes, {window.status_label.text()}, {messages}",
+)
+window.close()
+
+# Stopped after its decode ended, a preview with decode keeps the whole file.
+window = previewing(out / "preview_stopped.flac", gui.PREVIEW_WITH_DECODE)
+end = time.monotonic() + 120.0
+while window._decode_speed is None and window._process is not None and time.monotonic() < end:
+    pump(0.05)
+window.on_stop_clicked()
+finished = wait_stopped(window, 30.0)
+check(
+    finished and flac_frames(out / "preview_stopped.flac") == expected_frames
+    and window.status_label.text().startswith("Finished") and "Preview stopped at" in window.status_label.text(),
+    "a preview stopped after its decode keeps the whole file",
+    window.status_label.text(),
 )
 window.close()
 
