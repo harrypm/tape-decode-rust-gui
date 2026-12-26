@@ -22,10 +22,22 @@ const STRIDE: usize = 96;
 /// heads for a threshold between them. Below it no carriers alternate and
 /// the stronger pair is taken.
 const LEAST_SWING_DB: f32 = 5.0;
-/// A head stays on the tape at least this many samples.
-const SHORTEST_RUN: usize = 96;
+/// Samples either side of a sample that vote on the head it is under: the
+/// head most of them show.
+const VOTE: usize = 96;
 /// Samples either side of a head switch searched for its exact place.
-const SEARCH: usize = 48;
+const SEARCH: usize = 96;
+/// Samples before the searched ones that tell how weak the carriers of the
+/// head that leaves were while it was on the tape.
+const BEFORE: usize = 192;
+/// Share of those samples that count as weaker than the carriers were.
+const WEAKEST: f64 = 0.05;
+/// Last of the searched samples, which tell what the head that leaves left
+/// on its carriers.
+const AFTER: usize = 48;
+/// Samples either side of a stretch whose mean audio the stretch is held
+/// against.
+const LEAD: usize = 16;
 /// Samples either side of a head switch that are replaced: the pulse of the
 /// carrier that leaves and of the one that arrives.
 const GUARD: usize = 3;
@@ -52,7 +64,7 @@ pub(crate) struct HeadCarriers<'a> {
 /// further than this from both edges of a slice do not depend on where the
 /// slice was cut.
 pub(crate) fn context() -> usize {
-    REACH + CELL + SEARCH + SMOOTH + SHORTEST_RUN + GUARD
+    REACH + CELL + BEFORE + SEARCH + LEAD + SMOOTH + VOTE + GUARD
 }
 
 /// Join each channel's two carriers into its audio. `start` is the absolute
@@ -64,26 +76,36 @@ pub(crate) fn join(channels: [Option<HeadCarriers>; 2], start: i64, bridged: boo
     };
     let decoded = channels.iter().flatten().count();
 
-    // How far, in dB, the first head's carriers stand above the second's:
-    // steadied to tell the heads apart, and as it is to place the switches.
+    // How far, in dB, the first head's carriers stand above the second's,
+    // steadied to tell the heads apart; and each head's carriers as they
+    // are, in dB, to place the switches.
     let mut steady = vec![0.0f32; len];
-    let mut sharp = vec![0.0f32; len];
+    let mut level = [vec![0.0f32; len], vec![0.0f32; len]];
     for channel in channels.iter().flatten() {
         let smoothed = channel.power.map(smooth);
         for index in 0..len {
             steady[index] += ratio_db(smoothed[0][index], smoothed[1][index]);
-            sharp[index] += ratio_db(channel.power[0][index], channel.power[1][index]);
+            level[0][index] += db(channel.power[0][index]);
+            level[1][index] += db(channel.power[1][index]);
         }
     }
 
-    let thresholds = thresholds(&steady, start, LEAST_SWING_DB * decoded as f32);
+    let swing = LEAST_SWING_DB * decoded as f32;
+    let thresholds = thresholds(&steady, start, swing);
     let cell_of = |index: usize| ((start + index as i64).div_euclid(CELL as i64) - start.div_euclid(CELL as i64)) as usize;
-    let mut first_head: Vec<bool> = (0..len).map(|index| steady[index] >= thresholds[cell_of(index)]).collect();
-    drop_short_runs(&mut first_head);
+    let shown: Vec<bool> = (0..len).map(|index| steady[index] >= thresholds[cell_of(index)]).collect();
+    let mut first_head = voted(&shown);
 
-    // Place every switch where the unsteadied ratio steps across the
-    // threshold: the split of its surroundings that best divides the
-    // samples above from those below.
+    // Place every switch at the split of its surroundings that best divides
+    // the samples of the head that leaves from those of the head that
+    // arrives. The ratio of the heads' carriers tells them apart by its
+    // threshold; so do the carriers of the head that leaves by themselves,
+    // while they stay within the least swing of the weakest they were
+    // before, if they end up as far below that again. Something else on
+    // either head's carriers near a switch misleads one or the other: where
+    // the two lie further apart than the samples a switch replaces, the
+    // head that leaves stays as long as its audio carries on better than
+    // the other's.
     let limit = RATIO_LIMIT_DB * decoded as f32;
     let mut switches = Vec::new();
     let mut index = 1;
@@ -94,18 +116,25 @@ pub(crate) fn join(channels: [Option<HeadCarriers>; 2], start: i64, bridged: boo
         }
         let (low, high) = (index.saturating_sub(SEARCH), (index + SEARCH).min(len));
         let before = first_head[index - 1];
+        let leaving = usize::from(!before);
         let sign = if before { 1.0 } else { -1.0 };
-        let centred =
-            |at: usize| f64::from(sign * (sharp[at] - thresholds[cell_of(at)]).clamp(-limit, limit));
-        let total: f64 = (low..high).map(centred).sum();
-        let (mut best, mut best_score, mut passed) = (low, -total, 0.0);
-        for at in low..high {
-            passed += centred(at);
-            let score = 2.0 * passed - total;
-            if score > best_score {
-                (best, best_score) = (at + 1, score);
+        let by_ratio = split(low..high, limit, |at| sign * (level[0][at] - level[1][at] - thresholds[cell_of(at)]));
+        let carriers = &level[leaving];
+        let gone = gone_below(&carriers[low.saturating_sub(BEFORE)..low], &carriers[high.saturating_sub(AFTER).max(low)..high], swing);
+        let best = match gone {
+            None => by_ratio,
+            Some(gone) => {
+                let by_carriers = split(low..high, limit, |at| carriers[at] - gone);
+                let (from, to) = (by_ratio.min(by_carriers), by_ratio.max(by_carriers));
+                if to - from <= GUARD || from < LEAD || to + LEAD > len {
+                    by_ratio
+                } else if carries_on(&channels, leaving, from..to) {
+                    to
+                } else {
+                    from
+                }
             }
-        }
+        };
         first_head[low..best].fill(before);
         first_head[best..high].fill(!before);
         switches.push(best);
@@ -125,6 +154,51 @@ pub(crate) fn join(channels: [Option<HeadCarriers>; 2], start: i64, bridged: boo
             audio
         })
     })
+}
+
+/// The place in `range` that best divides the samples before it, where
+/// `held` is positive, from those after it, where it is negative. `held`
+/// counts no further than `limit` from zero.
+fn split(range: std::ops::Range<usize>, limit: f32, held: impl Fn(usize) -> f32) -> usize {
+    let held = |at: usize| f64::from(held(at).clamp(-limit, limit));
+    let total: f64 = range.clone().map(held).sum();
+    let (mut best, mut best_score, mut passed) = (range.start, -total, 0.0);
+    for at in range {
+        passed += held(at);
+        let score = 2.0 * passed - total;
+        if score > best_score {
+            (best, best_score) = (at + 1, score);
+        }
+    }
+    best
+}
+
+/// Whether the audio of the head that leaves carries on over `stretch` at
+/// least as well as that of the head that arrives: whether it lies as close
+/// to the line from the audio the first held just before the stretch to the
+/// audio the second holds just after it, each the mean of [`LEAD`] samples.
+fn carries_on(channels: &[Option<HeadCarriers>; 2], leaving: usize, stretch: std::ops::Range<usize>) -> bool {
+    let arriving = 1 - leaving;
+    let mean = |audio: &[f32]| audio.iter().map(|&value| f64::from(value)).sum::<f64>() / audio.len() as f64;
+    let (mut left, mut arrived) = (0.0f64, 0.0f64);
+    for channel in channels.iter().flatten() {
+        let from = mean(&channel.audio[leaving][stretch.start - LEAD..stretch.start]);
+        let to = mean(&channel.audio[arriving][stretch.end..stretch.end + LEAD]);
+        // Each mean lies at the middle of its samples.
+        let first = stretch.start as f64 - (LEAD as f64 + 1.0) / 2.0;
+        let slope = (to - from) / (stretch.len() + LEAD) as f64;
+        for at in stretch.clone() {
+            let line = from + slope * (at as f64 - first);
+            left += (f64::from(channel.audio[leaving][at]) - line).powi(2);
+            arrived += (f64::from(channel.audio[arriving][at]) - line).powi(2);
+        }
+    }
+    left <= arrived
+}
+
+/// `power` in dB.
+fn db(power: f32) -> f32 {
+    10.0 * (power + 1e-20).log10()
 }
 
 /// Decibels by which `above` exceeds `below`.
@@ -195,30 +269,46 @@ fn quantile(sorted: &[f32], fraction: f64) -> f32 {
     sorted[low] + (sorted[high] - sorted[low]) * (position - low as f64) as f32
 }
 
-/// Give every run of `head` shorter than [`SHORTEST_RUN`] to the run before
-/// it. The first run stays: it may have begun before the slice.
-fn drop_short_runs(head: &mut [bool]) {
-    let len = head.len();
-    // The runs that stay, by their first sample.
-    let mut kept: Vec<(usize, bool)> = Vec::new();
-    let mut run_start = 0;
-    for index in 1..=len {
-        if index < len && head[index] == head[run_start] {
-            continue;
-        }
-        let value = head[run_start];
-        let short = index < len && index - run_start < SHORTEST_RUN;
-        match kept.last() {
-            // A run after a dropped one continues the run before that.
-            Some(&(_, last)) if last == value || short => {}
-            _ => kept.push((run_start, value)),
-        }
-        run_start = index;
+/// The head each sample is under: the one most of the samples within
+/// [`VOTE`] of it show, and the one it shows itself where they are split.
+fn voted(shown: &[bool]) -> Vec<bool> {
+    let len = shown.len();
+    let mut first = 0usize;
+    let (mut low, mut high) = (0usize, 0usize);
+    (0..len)
+        .map(|index| {
+            let (from, to) = (index.saturating_sub(VOTE), (index + VOTE + 1).min(len));
+            while high < to {
+                first += usize::from(shown[high]);
+                high += 1;
+            }
+            while low < from {
+                first -= usize::from(shown[low]);
+                low += 1;
+            }
+            match (2 * first).cmp(&(to - from)) {
+                std::cmp::Ordering::Greater => true,
+                std::cmp::Ordering::Less => false,
+                std::cmp::Ordering::Equal => shown[index],
+            }
+        })
+        .collect()
+}
+
+/// The level, in dB, under which the carriers of a head that leaves are
+/// gone: `swing` under the weakest they were in `before`, if `after` leaves
+/// them as far under that again.
+fn gone_below(before: &[f32], after: &[f32], swing: f32) -> Option<f32> {
+    if before.is_empty() || after.is_empty() {
+        return None;
     }
-    for (position, &(from, value)) in kept.iter().enumerate() {
-        let to = kept.get(position + 1).map_or(len, |next| next.0);
-        head[from..to].fill(value);
-    }
+    let sorted = |levels: &[f32]| {
+        let mut sorted = levels.to_vec();
+        sorted.sort_by(f32::total_cmp);
+        sorted
+    };
+    let gone = quantile(&sorted(before), WEAKEST) - swing;
+    (quantile(&sorted(after), 0.5) < gone - swing).then_some(gone)
 }
 
 /// Replace the [`GUARD`] samples either side of `switch` by what the
@@ -382,12 +472,49 @@ mod tests {
     }
 
     #[test]
-    fn short_runs_join_the_run_before() {
-        let mut head = vec![true; 400];
-        head[150..160].fill(false);
-        head[300..].fill(false);
-        drop_short_runs(&mut head);
-        assert!(head[..300].iter().all(|&first| first));
-        assert!(head[300..].iter().all(|&first| !first));
+    fn a_head_shown_briefly_is_outvoted() {
+        let mut shown = vec![true; 900];
+        shown[150..160].fill(false);
+        shown[500..].fill(false);
+        shown[700..780].fill(true);
+        let head = voted(&shown);
+        assert!(head[..500].iter().all(|&first| first));
+        assert!(head[500..].iter().all(|&first| !first));
+    }
+
+    /// A tone the first head plays up to sample 4000 and the second from
+    /// there on, joined from carriers of the given powers; a head that is
+    /// not on the tape reads a steady -0.75 off its carriers. The joined
+    /// audio is the tone throughout.
+    fn assert_switch_found(first_power: impl Fn(usize) -> f32, second_power: impl Fn(usize) -> f32) {
+        let (len, switch) = (8_000usize, 4_000usize);
+        let tone = |index: usize| (0.3 * (index as f64 * 2.0 * std::f64::consts::PI * 400.0 / 192_000.0).sin()) as f32;
+        let first: Vec<f32> = (0..len).map(|index| if index < switch { tone(index) } else { -0.75 }).collect();
+        let second: Vec<f32> = (0..len).map(|index| if index < switch { -0.75 } else { tone(index) }).collect();
+        let first_power: Vec<f32> = (0..len).map(first_power).collect();
+        let second_power: Vec<f32> = (0..len).map(second_power).collect();
+        let carriers = || HeadCarriers { audio: [&first, &second], power: [&first_power, &second_power] };
+        let [left, _] = join([Some(carriers()), Some(carriers())], 0, false);
+        for (index, &value) in left.unwrap().iter().enumerate() {
+            assert_eq!(value, tone(index), "sample {index}");
+        }
+    }
+
+    /// A head leaves where its carriers stop, though something weaker
+    /// stays on them a while that is as strong as the carriers of the head
+    /// that arrives, which are no stronger than what they held before.
+    #[test]
+    fn a_switch_is_where_the_carriers_of_the_head_that_leaves_stop() {
+        assert_switch_found(|index| if index < 4_000 { 1.0 } else if index < 4_060 { 0.2 } else { 0.001 }, |_| 0.2);
+    }
+
+    /// A head leaves where the other's carriers arrive, though something
+    /// as strong as its own carriers stays on them a while.
+    #[test]
+    fn a_switch_is_where_the_carriers_of_the_head_that_arrives_start() {
+        assert_switch_found(
+            |index| if index < 4_000 { 1.0 } else if index < 4_060 { 0.5 } else { 0.001 },
+            |index| if index < 4_000 { 0.001 } else { 1.0 },
+        );
     }
 }
