@@ -270,7 +270,7 @@ def run_selftest() -> int:
         if built[:5] != ["hifi-decode", "--profile", "PAL_VHS", "--frequency", "10"]:
             failures.append(f"HiFi-Decode window: unexpected command {built}")
         if getattr(sys, "frozen", False) and decode_hifi_gui.QAudioSink is None:
-            failures.append("HiFi-Decode window: PyQt6.QtMultimedia is not in the bundle")
+            failures.append(f"HiFi-Decode window: PyQt6.QtMultimedia did not load: {decode_hifi_gui.AUDIO_IMPORT_ERROR}")
     except Exception as exc:  # noqa: BLE001
         failures.append(f"HiFi-Decode window: {exc}")
 

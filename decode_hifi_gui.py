@@ -76,10 +76,13 @@ try:
 except ImportError as exc:
     raise SystemExit("PyQt6 is required for the HiFi-Decode window.") from exc
 
+# Why the preview's Qt module could not be loaded, or "" when it was.
+AUDIO_IMPORT_ERROR = ""
 try:
     from PyQt6.QtMultimedia import QAudio, QAudioFormat, QAudioSink, QMediaDevices
-except ImportError:
+except ImportError as exc:
     QAudioSink = None
+    AUDIO_IMPORT_ERROR = str(exc) or type(exc).__name__
 
 
 STOP_STATE = 0
@@ -539,7 +542,7 @@ class AudioOutput:
         self._sink = None
         self._device = None
         if QAudioSink is None:
-            self.error = "PyQt6's QtMultimedia module is not installed"
+            self.error = f"PyQt6's QtMultimedia module could not be loaded ({AUDIO_IMPORT_ERROR})"
             return
         device = QMediaDevices.defaultAudioOutput()
         if device.isNull():
@@ -562,7 +565,7 @@ class AudioOutput:
     def unavailable_reason() -> str:
         """Why no output could be opened at all, or "" when one may be."""
         if QAudioSink is None:
-            return "PyQt6's QtMultimedia module is not installed"
+            return f"PyQt6's QtMultimedia module could not be loaded ({AUDIO_IMPORT_ERROR})"
         if QMediaDevices.defaultAudioOutput().isNull():
             return "no audio output device was found"
         return ""
