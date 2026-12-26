@@ -465,13 +465,11 @@ fn hz_to_output_scalar(spec: &DecoderSpec, input: f64, out_scale: f64) -> f64 {
     (((reduced * out_scale) + spec.sys_output_zero as f64).clamp(0.0, 65535.0) + 0.5) as u16 as f64
 }
 
-/// Confidence in the field's line lock, 45 or 100. A composite source's is
-/// 45 when the length of successive picture lines changes by more than
-/// `LINE_LENGTH_STEP_US`: the lines of the vertical interval, where half
-/// lines are placed by their neighbours, and the last lines of the field,
-/// where a recorder's head switch steps the timing of every field, say
-/// nothing of the lock and are left out. A tape's is 45 when any two
-/// successive lines of the field lengthen by more than 4 samples.
+/// Confidence in the field's line lock: 45 when the length of successive
+/// picture lines changes by more than `LINE_LENGTH_STEP_US`, else 100. The
+/// lines of the vertical interval, where half lines are placed by their
+/// neighbours, and the last lines of the field, where a tape's head switch
+/// steps the timing of every field, say nothing of the lock and are left out.
 fn sync_confidence_from_linelocs(spec: &DecoderSpec, field: &DecodedField) -> i64 {
     const LINE_LENGTH_STEP_US: f64 = 0.2;
     const VERTICAL_INTERVAL_LINES: usize = 12;
@@ -483,22 +481,16 @@ fn sync_confidence_from_linelocs(spec: &DecoderSpec, field: &DecodedField) -> i6
         .expect("a valid field has line locations");
     let linecount = field.linecount.unwrap_or(0);
     let end = (field.lineoffset + linecount).min(linelocs.len());
-    let steps = |lines: Range<usize>| {
-        linelocs
-            .get(lines)
-            .unwrap_or_default()
-            .windows(3)
-            .map(|lines| lines[2] - 2.0 * lines[1] + lines[0])
-    };
+    let picture = field.lineoffset + VERTICAL_INTERVAL_LINES..end.saturating_sub(HEAD_SWITCH_LINES);
 
-    let unlocked = if spec.baseband.is_some() {
-        let picture =
-            field.lineoffset + VERTICAL_INTERVAL_LINES..end.saturating_sub(HEAD_SWITCH_LINES);
-        steps(picture).map(f64::abs).fold(0.0, f64::max) > LINE_LENGTH_STEP_US * spec.freq
-    } else {
-        steps(field.lineoffset..end).fold(f64::NEG_INFINITY, f64::max) > 4.0
-    };
-    if unlocked {
+    let largest_step = linelocs
+        .get(picture)
+        .unwrap_or_default()
+        .windows(3)
+        .map(|lines| (lines[2] - 2.0 * lines[1] + lines[0]).abs())
+        .fold(0.0, f64::max);
+
+    if largest_step > LINE_LENGTH_STEP_US * spec.freq {
         45
     } else {
         100

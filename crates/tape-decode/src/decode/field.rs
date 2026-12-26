@@ -122,7 +122,6 @@ fn refine_linelocs_hsync(
     let mut prev_porch_level = -1.0f32;
     let one_usec_samples = spec.freq;
     let normal_hsync_samples = normal_hsync_length as f64;
-    let composite = spec.baseband.is_some();
     // The back porch from a microsecond clear of the sync pulse up to the
     // active video, in samples from the start of the line. The burst on it
     // is beyond the band of the low-passed signal the levels are read from.
@@ -168,13 +167,13 @@ fn refine_linelocs_hsync(
                 linebad[i] = 1;
                 linelocs_refined[i] = initial_linelocs[i];
             } else {
-                // A composite source's blanking level is the line's own
-                // back porch where the pulse and what follows it stay below
-                // the picture, as an hsync with its burst or an equalizing
-                // pulse does; else, and off tape, the last line's, else the
-                // front porch. Behind the start of a broad pulse the porch
-                // is still sync tip, which is no blanking level.
-                let back_porch = (composite && max_slice(hsync_area) < ire_30)
+                // The blanking level is the line's own back porch where
+                // the pulse and what follows it stay below the picture, as
+                // an hsync with its burst or an equalizing pulse does; else
+                // the last line's, else the front porch. Behind the start
+                // of a broad pulse the porch is still sync tip, which is no
+                // blanking level.
+                let back_porch = (max_slice(hsync_area) < ire_30)
                     .then(|| {
                         median_slice(signed_bounds_slice(
                             demod_05,
@@ -195,19 +194,14 @@ fn refine_linelocs_hsync(
                         )) as f32
                     }
                 });
-                // The sync tip from 1 us into the pulse: a composite
-                // source's by the median, which an equalizing pulse ending
-                // inside the window leaves alone, a tape's by the mean.
-                let sync_tip = signed_bounds_slice(
+                // The median of the sync tip from 1 us into the pulse, which
+                // an equalizing pulse ending inside the window leaves alone.
+                let sync_level = median_slice(signed_bounds_slice(
                     demod_05,
                     round_ties_even_to_isize(zc + one_usec_samples),
                     round_ties_even_to_isize(zc + (one_usec_samples * 2.5)),
-                );
-                let sync_level = if composite {
-                    median_slice(sync_tip).unwrap_or(f32::NAN)
-                } else {
-                    mean_slice(sync_tip) as f32
-                };
+                ))
+                .unwrap_or(f32::NAN);
 
                 let zc2 = calczc_do(demod_05, ll1, (porch_level + sync_level) / 2.0, 400, 0);
                 if !zc2.is_nan() && (zc2 - zc).abs() < (one_usec_samples / 2.0) {
