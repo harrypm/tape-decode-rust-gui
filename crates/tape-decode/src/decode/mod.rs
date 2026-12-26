@@ -465,24 +465,40 @@ fn hz_to_output_scalar(spec: &DecoderSpec, input: f64, out_scale: f64) -> f64 {
     (((reduced * out_scale) + spec.sys_output_zero as f64).clamp(0.0, 65535.0) + 0.5) as u16 as f64
 }
 
-fn sync_confidence_from_linelocs(field: &DecodedField) -> i64 {
+/// Confidence in the field's line lock, 45 or 100. A composite source's is
+/// 45 when the length of successive picture lines changes by more than
+/// `LINE_LENGTH_STEP_US`: the lines of the vertical interval, where half
+/// lines are placed by their neighbours, and the last lines of the field,
+/// where a recorder's head switch steps the timing of every field, say
+/// nothing of the lock and are left out. A tape's is 45 when any two
+/// successive lines of the field lengthen by more than 4 samples.
+fn sync_confidence_from_linelocs(spec: &DecoderSpec, field: &DecodedField) -> i64 {
+    const LINE_LENGTH_STEP_US: f64 = 0.2;
+    const VERTICAL_INTERVAL_LINES: usize = 12;
+    const HEAD_SWITCH_LINES: usize = 12;
+
     let linelocs = field
         .linelocs
         .as_ref()
         .expect("a valid field has line locations");
     let linecount = field.linecount.unwrap_or(0);
     let end = (field.lineoffset + linecount).min(linelocs.len());
-    if end.saturating_sub(field.lineoffset) < 3 {
-        return 100;
-    }
+    let steps = |lines: Range<usize>| {
+        linelocs
+            .get(lines)
+            .unwrap_or_default()
+            .windows(3)
+            .map(|lines| lines[2] - 2.0 * lines[1] + lines[0])
+    };
 
-    let mut lld2max = f64::NEG_INFINITY;
-    for index in field.lineoffset..end - 2 {
-        let lld2 = linelocs[index + 2] - (2.0 * linelocs[index + 1]) + linelocs[index];
-        lld2max = lld2max.max(lld2);
-    }
-
-    if lld2max > 4.0 {
+    let unlocked = if spec.baseband.is_some() {
+        let picture =
+            field.lineoffset + VERTICAL_INTERVAL_LINES..end.saturating_sub(HEAD_SWITCH_LINES);
+        steps(picture).map(f64::abs).fold(0.0, f64::max) > LINE_LENGTH_STEP_US * spec.freq
+    } else {
+        steps(field.lineoffset..end).fold(f64::NEG_INFINITY, f64::max) > 4.0
+    };
+    if unlocked {
         45
     } else {
         100
@@ -1545,7 +1561,7 @@ impl Decoder {
                 let mut is_first_field = detected_first_field ^ self.order_inverted;
                 // A field of the other order written before this one.
                 let mut duplicate: Option<WriteableField> = None;
-                let mut sync_conf = sync_confidence_from_linelocs(&field_obj);
+                let mut sync_conf = sync_confidence_from_linelocs(&self.spec, &field_obj);
                 let disk_loc = roundfloat(file_loc as f64 / bytes_per_field as f64, 1);
 
                 let color_framed = color_framed(&self.spec, &field_obj);
