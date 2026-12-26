@@ -495,3 +495,51 @@ three loud Beta tapes are there as decoded and normalized.
   them (was 110); one clipped click remains in its 50 s.
 - PAL Betamax HiFi; a Beta tape whose heads sit at different carrier
   offsets.
+
+## Windows EXE built by hand for an end-user test (2026-12-26)
+
+Asked for: a full EXE like the one an end user gets. Built on the Windows
+workstation in `L:\tape-decode-exe-build` (agreed drive and path), with the
+commands of `.github/workflows/build_windows_decode.yml`, x86_64 only: Rust
+nightly, four decoder builds (v1 to v4), Python 3.12 venv, PyInstaller
+6.22.3 with PyQt6 6.11.0 and PyQt6-Qt6 6.11.2 (`requirements-launcher.txt`), the bundle self-test with
+foreign Qt DLLs beside the EXE, the icon check. No workflow was run and
+nothing was pushed.
+
+Result: `decode-rust-gui-windows_4.4.1-26-ga07f1ed_x86_64.exe`, 101.9 MB,
+sha256 637E8D1F...B760759B, not signed. `SELFTEST OK`, `WINDOWS_ICON_OK`.
+
+Found on the way:
+
+- The self-test failed with the foreign Qt DLLs present and passed without
+  them: `DLL load failed while importing QtMultimedia`. With a `Qt6Core.dll`
+  beside the executable PyQt6 names that folder as Qt's, and Python loads
+  extension modules without PATH, so only the three preloaded libraries
+  were found. Fixed in `decode_runtime.py` (a07f1ed): the bundled `Qt6\bin`
+  is a DLL directory of the process and `Qt6Network`, `Qt6Multimedia` are
+  preloaded too. The self-test and the window now say why QtMultimedia did
+  not load.
+- A UPX on PATH (here MSYS2's) is picked up by PyInstaller: 91.7 MB against
+  101.9 MB, with one packing error in the log. The EXE was built without it.
+  The build script does not pass `--noupx`.
+
+Checked on Windows before the build folder was deleted:
+
+- The v3 and v1 decoders write files byte-identical to the Linux build's
+  for the PAL VHS fixture, NTSC VHS Tape 22 and the demento SuperBeta
+  capture (`flac -t` ok; ffprobe: FLAC 48000 Hz, 2 ch, 24 bit). The v4 build
+  does not start on this CPU (Ryzen 9 5950X, no AVX-512), as expected.
+- `check_hifi_window.py --capture <Tape 22>` from source with the bundle's
+  PyQt6 wheels and the v3 decoder, on the `windows` platform plugin with the
+  window kept off the screen: 18 OK, 0 FAIL (Play byte-identical to the
+  CLI, Pause holds, Stop leaves a `flac -t` clean file, both previews into
+  the stand-in output). Two faults of the check itself were fixed: a path
+  expectation with `/`, and printing `β` to a cp1252 console.
+- On the `offscreen` platform on Windows the "nothing is cut off" check
+  fails (a fixed-pitch fallback font); on the `windows` platform it passes.
+- `QAudioSink` opens the default output of this PC at 44100 and 48000 Hz
+  and plays silence without error.
+
+Not verified: the EXE's window on screen and audible preview (the user's
+test); arm64; an installed copy started from a path with spaces or by
+double click.

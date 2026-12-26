@@ -31,6 +31,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+# A Windows console in a legacy code page cannot print every format name.
+for _stream in (sys.stdout, sys.stderr):
+    _stream.reconfigure(errors="backslashreplace")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -193,7 +196,7 @@ tuned = [
 check(built() == tuned, "command with every control moved", str(built()))
 check(
     gui.output_targets(window.get_values())
-    == ["/x/Hi8_NTSC_Tape_03_40msps_HiFi_Decoded_channel_1.flac", "/x/Hi8_NTSC_Tape_03_40msps_HiFi_Decoded_channel_2.flac"],
+    == [str(Path(f"/x/Hi8_NTSC_Tape_03_40msps_HiFi_Decoded_channel_{channel}.flac")) for channel in (1, 2)],
     "dual mono names its two files",
 )
 
