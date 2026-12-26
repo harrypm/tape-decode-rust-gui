@@ -382,3 +382,116 @@ nothing of that size at those switches.
 - The launcher's hifi-decode tool on a real display.
 - A stereo Video8 tape and NTSC Hi8 (both Hi8 references are PAL); NTSC VHS
   HiFi on a capture that is NTSC.
+
+## Third round: HiFi-Decode window, larger Betamax captures (2026-12-25/26)
+
+Asked for: test the larger Betamax HiFi captures, add a HiFi-Decode window
+to the launcher that mirrors vhs-decode's HiFi-Decode GUI, and put the test
+decodes where they can be listened to (Numbers-Server, share `Main`).
+
+### CLI
+
+Two options on `hifi-decode`, for a program that runs it:
+
+- `--monitor`: also writes the audio to standard output as 16-bit WAV while
+  it decodes. A reader that stops reading holds the decode. Needs an output
+  file.
+- `--stop-on-stdin-close`: ends the decode when standard input closes and
+  finishes the files with the audio so far. Refused with the capture on
+  standard input.
+
+Checked: a decode without them is byte-identical to round two (PAL VHS
+fixture, md5 d023663f...), the file written with `--monitor` is identical,
+the monitored samples are those of the 16-bit WAV decode, and Tape 22
+stopped after 1.5 s leaves a 3.00 s FLAC (`flac -t`, ffprobe, MediaInfo)
+equal to the start of the full decode.
+
+### HiFi-Decode window (`decode_hifi_gui.py`)
+
+Laid out like the original (`HifiUi.py`, vhs-decode `vhs_decode` 15e480ac):
+the same sections, labels, dials, transport buttons and plot. It opens from
+the tool "tape-decode hifi-decode (HiFi-Decode window)" or File > Open
+HiFi-Decode window, with the form's capture. The guided form stays.
+
+- Runs `tape-decode hifi-decode` with `subprocess.Popen` and reader threads.
+  Pause stops reading the monitor stream; Stop closes standard input and
+  kills after 20 s.
+- Preview through `PyQt6.QtMultimedia` (`QAudioSink`), not sounddevice:
+  PyQt6 is bundled whole, so the bundles gain no dependency; sounddevice
+  would add PortAudio and cffi to three builds and need `libportaudio2` on
+  Linux. A distro PyQt6 has QtMultimedia as a package of its own; without
+  it the window decodes and says why it cannot preview.
+- Formats VHS, Video8/Hi8 and Betamax (the names of `FORMAT_LABELS`).
+  Betamax is NTSC only, 48000 Hz, carriers, expander and de-emphasis greyed.
+- Added to the original: Input Format, a status line (progress, speed), the
+  decoder's log in the finished notice. Left out, the decoder having
+  nothing for them: Hilbert demodulator choice, resampler quality, the
+  expander's low-pass. The plot is QPainter, not matplotlib. Auto fine tune
+  is off by default, as in the original's CLI.
+- Bundles: `--hidden-import decode_hifi_gui` in the three build scripts; the
+  self-test builds the window and, in a bundle, requires QtMultimedia.
+
+`scripts/dev/check_hifi_window.py --capture <Tape 22>`: 18 checks pass. The
+standards table equals `post.rs` and `request.rs`; nothing is cut off in any
+format, folded or open; the commands are the expected ones; Play writes the
+file the CLI writes (byte-identical); a paused decode holds its frame count
+and file size for 2 s and resumes to the same file; Stop leaves a file that
+passes `flac -t`; both previews play into a stand-in for the audio device.
+`check_launcher_layout.py`: nothing moves with the new tool selected, and
+the tool opens one window with the form's capture. `decode.py --selftest`:
+`SELFTEST OK`.
+
+### Betamax HiFi on seven captures
+
+Copied from the shared drive (through the Drive cache) to the Decode PC:
+rivvit BII samples 1 and 2 (16-bit, `.flac.ldf`, which is plain FLAC), TVTA
+SuperBeta HiFi #1 to #5 (8-bit; #5 is BIII), 0.9 to 3.8 GB each.
+
+- The TVTA FLAC headers say 20000 Hz, their names 40 Msps. At 20 MHz no
+  carrier is found (0 % peak); at 40 MHz the carriers sit within 1.4 kHz.
+  `--frequency 40` is needed; the launcher takes it from the name.
+- All seven decode with carrier offsets of -1.40 to +0.86 kHz and dropouts
+  of at most 0.05 %. Speed 0.7 to 1.2 times real time on 36 threads, 2.1 to
+  3.0 GB peak memory.
+- TVTA #5 clicked at about one head switch in four. Cause and fix are in
+  commit 9aee3e9: the switches were misplaced by up to 60 samples. Runs of
+  clipped samples 11/10 -> 1/1; demento unchanged to 0.01; the other BII
+  captures unchanged in peak level and clipped runs.
+- TVTA #2 peaks at 180 % of full scale and clips in 168 of 197 s; #4 and #5
+  reach 112 %. It is the tapes' level: 20 s of #2 through MISRC GUI's
+  decoder (`beta_ref`) has the same level within 0.09 dB per second (rms
+  -12.60 against -12.54 dBFS); MISRC limits at 0.98 where this clips.
+  `--normalize` decodes them without a clipped sample.
+- `--gain` acts before the expander, on Betamax as on the others, so it
+  changes the expansion with the level: `--gain 0.25` lowered #2 by about
+  18 dB, not 12. Left as it is; reported.
+
+Every decode: FLAC 24-bit 48 kHz 2 ch, `flac -t` ok, ffprobe and MediaInfo
+agree on format and duration.
+
+### Test decodes for listening
+
+`/mnt/user/Main/HiFi-Decode test outputs/` on Numbers-Server
+(`\\Numbers-Server\user\Main`): `1 VHS HiFi`, `2 Video8`, `3 Hi8 stereo`,
+`4 Betamax HiFi`, 23 files, 305 MB, checksums verified after copying. The
+three loud Beta tapes are there as decoded and normalized.
+
+### Verification
+
+- `cargo test --release --workspace`: 43 library and 15 CLI tests. New in
+  the head join: a head shown briefly is outvoted, a switch found by the
+  carriers of the head that leaves, a switch found by the ratio under a
+  burst.
+- 36 threads against 3 on 8 s of TVTA #5: identical.
+
+### Not verified
+
+- The preview on a real audio device, and the window on a real display, on
+  Windows and on macOS: checked off-screen on Linux only.
+- The bundles: none was built; the hidden import and the self-test step are
+  untested in a PyInstaller build.
+- What the bursts on the second head's carriers near the switches are.
+- About 20 of 460 switches in 8 s of TVTA #5 still leave the tone around
+  them (was 110); one clipped click remains in its 50 s.
+- PAL Betamax HiFi; a Beta tape whose heads sit at different carrier
+  offsets.
