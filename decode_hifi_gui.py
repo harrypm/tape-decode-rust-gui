@@ -41,12 +41,13 @@ from decode_runtime import (
 isolate_qt_environment()
 
 try:
-    from PyQt6.QtCore import QLocale, QPoint, QPointF, QRectF, Qt, QTimer, pyqtSignal
+    from PyQt6.QtCore import QLocale, QPoint, QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
     from PyQt6.QtGui import (
         QColor,
         QDoubleValidator,
         QFont,
         QFontMetrics,
+        QIcon,
         QPainter,
         QPainterPath,
         QPen,
@@ -704,6 +705,32 @@ def _spinbox_arrow_path(direction: str, color: str = "#eeeeee") -> str:
     return path.as_posix()
 
 
+_transport_icons: dict[tuple[str, str], QIcon] = {}
+
+
+def _transport_icon(shape: str, color: str) -> QIcon:
+    """The mark of "play", "pause" or "stop", drawn: a font's glyphs for
+    them are of no common size. Needs a QApplication."""
+    icon = _transport_icons.get((shape, color))
+    if icon is None:
+        pixmap = QPixmap(64, 64)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setBrush(QColor(color))
+        painter.setPen(Qt.PenStyle.NoPen)
+        if shape == "play":
+            painter.drawPolygon(QPolygon([QPoint(10, 4), QPoint(58, 32), QPoint(10, 60)]))
+        elif shape == "pause":
+            painter.drawRect(9, 6, 17, 52)
+            painter.drawRect(38, 6, 17, 52)
+        else:
+            painter.drawRect(8, 8, 48, 48)
+        painter.end()
+        icon = _transport_icons[(shape, color)] = QIcon(pixmap)
+    return icon
+
+
 WINDOW_STYLE = """
     QMainWindow, QMessageBox, QInputDialog {
         background-color: #333;
@@ -717,6 +744,11 @@ WINDOW_STYLE = """
     QLineEdit:disabled, QComboBox:disabled, QPushButton:disabled, QSpinBox:disabled {
         color: #999;
         border: 1px solid #5a5a5a;
+    }
+    QMessageBox QPushButton, QInputDialog QPushButton {
+        min-width: 64px;
+        min-height: 18px;
+        padding: 2px 10px;
     }
     QCheckBox {
         color: #eee;
@@ -1228,9 +1260,9 @@ class HifiDecodeWindow(QMainWindow):
         if input_file:
             self.set_input_file(input_file)
         self._set_status(
-            "▶ decodes the capture, Preview plays it while it decodes."
+            "Play decodes the capture, Preview plays it while it decodes."
             if embedded
-            else "Select a capture, then ▶ to decode it or Preview to listen while it decodes."
+            else "Select a capture, then Play to decode it or Preview to listen while it decodes."
         )
 
     # -------------------------------------------------------------- layout
@@ -1300,17 +1332,22 @@ class HifiDecodeWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
         self.preview_button = QPushButton("Preview", self)
-        self.play_button = QPushButton("▶", self)
-        self.pause_button = QPushButton("||", self)
-        self.stop_button = QPushButton("■", self)
+        self.play_button = QPushButton(self)
+        self.pause_button = QPushButton(self)
+        self.stop_button = QPushButton(self)
+        self.play_button.setAccessibleName("Play")
+        self.pause_button.setAccessibleName("Pause")
+        self.stop_button.setAccessibleName("Stop")
         self.preview_button.setToolTip("Decode and play the audio as it decodes, as Preview Mode sets.")
-        self.play_button.setToolTip("Decode to the output file.")
-        self.pause_button.setToolTip("Hold the decode. ▶ or Preview carries on.")
-        self.stop_button.setToolTip("End the decode. The output file keeps the audio decoded so far.")
+        self.play_button.setToolTip("Play: decode to the output file.")
+        self.pause_button.setToolTip("Pause: hold the decode. Play or Preview carries on.")
+        self.stop_button.setToolTip("Stop: end the decode. The output file keeps the audio decoded so far.")
         buttons = (self.preview_button, self.play_button, self.pause_button, self.stop_button)
-        height = max(21, min(max(b.sizeHint().height() for b in buttons), self.fontMetrics().height() + 9))
+        height = max(21, min(self.preview_button.sizeHint().height(), self.fontMetrics().height() + 9))
+        mark = height - 10
         for button in buttons:
             button.setFixedHeight(height)
+            button.setIconSize(QSize(mark, mark))
             layout.addWidget(button)
         self.preview_button.clicked.connect(self.on_preview_clicked)
         self.play_button.clicked.connect(self.on_play_clicked)
@@ -1837,11 +1874,15 @@ class HifiDecodeWindow(QMainWindow):
             PAUSE_STATE: (self.pause_button, "#eee"),
             STOP_STATE: (self.stop_button, "#eee"),
         }[state]
+        marks = {self.play_button: "play", self.pause_button: "pause", self.stop_button: "stop"}
         for button in (self.preview_button, self.play_button, self.pause_button, self.stop_button):
-            if button is lit[0]:
+            on = button is lit[0]
+            if on:
                 button.setStyleSheet(f"QPushButton {{ background-color: {lit[1]}; color: #000; }}")
             else:
                 button.setStyleSheet("QPushButton { background-color: #555; color: #eee; }")
+            if button in marks:
+                button.setIcon(_transport_icon(marks[button], "#000000" if on else "#eeeeee"))
         self.transportChanged.emit(state)
 
     def busy(self) -> bool:
@@ -1849,7 +1890,7 @@ class HifiDecodeWindow(QMainWindow):
         return self._process is not None
 
     def start_decode(self, confirm_overwrite: bool = True) -> bool:
-        """Decode to the output file as ▶ does. False when nothing started."""
+        """Decode to the output file as Play does. False when nothing started."""
         if self._process is not None:
             return False
         self._start(preview=False, confirm_overwrite=confirm_overwrite)
@@ -1872,20 +1913,29 @@ class HifiDecodeWindow(QMainWindow):
             box.setDetailedText(details)
         box.exec()
 
+    def _overwrite_box(self, existing: list[str]) -> QMessageBox:
+        box = QMessageBox(
+            QMessageBox.Icon.Warning,
+            "File Exists",
+            "Overwrite existing file?" if len(existing) == 1 else "Overwrite existing files?",
+            buttons=QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            parent=self,
+        )
+        # A name and its folder each on a line of their own: a path wrapped
+        # as a sentence breaks inside the name.
+        box.setInformativeText(
+            "\n\n".join(f"{os.path.basename(path)}\nin {os.path.dirname(path)}" for path in existing)
+        )
+        for label in box.findChildren(QLabel):
+            label.setWordWrap(False)
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        return box
+
     def _confirm_overwrite(self, targets: list[str]) -> bool:
         existing = [target for target in targets if os.path.exists(target)]
         if not existing:
             return True
-        box = QMessageBox(
-            QMessageBox.Icon.Warning,
-            "File Exists",
-            "Overwrite existing file?",
-            buttons=QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            parent=self,
-        )
-        box.setInformativeText("\n".join(existing))
-        box.setDefaultButton(QMessageBox.StandardButton.No)
-        return box.exec() == QMessageBox.StandardButton.Yes
+        return self._overwrite_box(existing).exec() == QMessageBox.StandardButton.Yes
 
     def on_play_clicked(self) -> None:
         self._start_or_resume(preview=False)

@@ -5,6 +5,8 @@ Opens the window off-screen and checks that
 - its format standards are the decoder's (`CompanderParams::standard` and
   `FmAudioSystem::deviations` in the Rust source);
 - no control is cut off, in any format, with the sections folded and open;
+- the play, pause and stop marks are of one size, and a notice has buttons
+  of full size;
 - the commands it builds from its controls are the expected ones;
 - a capture's sample format is found by itself;
 - a preview's audio waits in order, and playing waits for audio at the start
@@ -50,7 +52,7 @@ sys.argv = sys.argv[:1]
 
 import decode_hifi_gui as gui  # noqa: E402
 from decode_runtime import build_tape_decode_command, child_environment  # noqa: E402
-from PyQt6.QtWidgets import QApplication, QLineEdit, QWidget  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QLabel, QLineEdit, QWidget  # noqa: E402
 
 app = QApplication(sys.argv)
 failures: list[str] = []
@@ -145,6 +147,29 @@ for section in window._sections:
 pump(0.3)
 layout_ok = layout_ok and window.height() == folded_height < open_height and not cut_off()
 check(layout_ok, "nothing is cut off", f"heights {folded_height}, {open_height}, {window.height()}")
+
+transport = (window.play_button, window.pause_button, window.stop_button)
+mark_sizes = {(button.iconSize().width(), button.iconSize().height()) for button in transport}
+marks_ok = (
+    all(not button.icon().isNull() and not button.text() and button.accessibleName() for button in transport)
+    and len(mark_sizes) == 1
+    and window.play_button.height() // 2 <= window.play_button.iconSize().height() <= window.play_button.height() - 6
+)
+check(marks_ok, "play, pause and stop marks are of one size", f"{mark_sizes} in {window.play_button.height()} px")
+
+long_name = "Tape_test_PAL_SP_quick_2026.04.23_14.51.09_hifi_rf_8-bit_10msps_HiFi_Decoded.flac"
+box = window._overwrite_box([str(Path("/captures/of a tape") / long_name)])
+box.show()
+pump(0.3)
+line_height = box.fontMetrics().height()
+box_sizes = [(button.text(), button.width(), button.height()) for button in box.buttons()]
+box_ok = (
+    len(box_sizes) == 2
+    and all(width >= 64 and height >= line_height + 6 for _text, width, height in box_sizes)
+    and any(label.text().startswith(long_name + "\n") and not label.wordWrap() for label in box.findChildren(QLabel))
+)
+check(box_ok, "a notice has buttons of full size and names a file on one line", f"{box_sizes}, line {line_height} px")
+box.close()
 
 # ----------------------------------------------------------------- commands
 

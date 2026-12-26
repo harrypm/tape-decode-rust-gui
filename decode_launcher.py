@@ -880,7 +880,7 @@ class DecodeLauncherWindow(QWidget):
         self.hifi_with_video_check.setChecked(True)
         self.hifi_with_video_check.setToolTip(
             "Ticked, Launch starts this HiFi decode together with the video decode.\n"
-            "Unticked, start it here with ▶ or Preview."
+            "Unticked, start it here with Play or Preview."
         )
         # The HiFi decoder tab: its page, the HiFi-Decode panel on it, and what
         # of the form the panel was last given.
