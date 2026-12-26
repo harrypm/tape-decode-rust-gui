@@ -543,3 +543,94 @@ Checked on Windows before the build folder was deleted:
 Not verified: the EXE's window on screen and audible preview (the user's
 test); arm64; an installed copy started from a path with spaces or by
 double click.
+
+## Fourth round: previews, window clean-up, Decode HiFi tab (2026-12-26)
+
+Asked for after the EXE test ("works fine"): the three preview modes fixed
+(Preview only and Preview real-time locked to real time, Preview with decode
+working), the window's UI cleaned up, and for Hi8/Video8 and NTSC Betamax a
+"Decode HiFi" checkbox that adds a HiFi decoder tab, decoding in sync by
+default and separately by choice. Answers to the questions asked back:
+
+- Previews: hold real-time and preview-only to 1x and play every sample;
+  with-decode writes the file at full speed; buffer the decode so playing
+  has no dropouts.
+- Clean-up: "The text selection boxes are unneeded, input format is not
+  needed as it should be automatic".
+- Decode HiFi: a tab in the launcher, started together with the video.
+- EXE: rebuild in `L:\tape-decode-exe-build`, folder kept until confirmed.
+
+### Previews (b23f0f1)
+
+The window let the decoder run at full speed and played half a second of
+every few seconds. Each mode now plays all of the audio at 1x through a
+`PreviewSpool`:
+
+- Preview real-time, Preview only: the spool is in memory, the decoder is
+  held (its pipe not read) once 30 s wait.
+- Preview with decode: the decoder is never held; the spool is a temporary
+  file beside the output file (`hifi_preview_*.tmp`, deleted on close), and
+  playing goes on after the file is finished.
+- Playing starts with 1 s waiting and, after running dry, with 5 s.
+
+### Window (b23f0f1)
+
+- Input Format control removed: FLAC by the `fLaC` magic, else the
+  extension (`.r8`, `.r16` added to `decode_detect`), else `u8`.
+- "Text selection boxes" was read as the full-width framed boxes behind the
+  checkbox labels; they are removed in the stylesheet. This reading is the
+  assistant's and is put to the user with a screenshot.
+- `HifiDecodeWindow(embedded=True)`: the window as a panel (no input file
+  row, sections in a scroll area).
+
+### Decode HiFi tab (afd08af, 311d880)
+
+- `decode_hifi_check` beside the detect checkbox, enabled for the decode
+  tool with a Video8 or Hi8 profile or any NTSC Betamax or SuperBeta
+  profile. The first version went by the profile's own FM audio system and
+  left SuperBeta captures (detected as `NTSC_SUPERBETA`) and plain
+  `NTSC_BETAMAX` without the offer; found with the demento SuperBeta
+  capture on Windows, fixed in 311d880.
+- A `QTabBar` over a `QStackedWidget`: a `QTabWidget` made the form 4 px
+  larger in both directions for every user, the bar and stack leave it at
+  974 x 507.
+- Launch starts the panel's decode, then the video terminal; neither when
+  the audio decode does not start. "Decode with the video" unticked: the
+  tab runs by its own buttons.
+
+### Verification
+
+Decode PC (Linux, offscreen):
+
+- `check_hifi_window.py --capture <Tape 22>`: 26 OK, 0 FAIL. Each preview
+  mode hands the stand-in output the 16-bit audio of a decode at the
+  preview rate sample for sample; the held modes hold the decoder; with
+  decode finishes the file ahead of the playback; no spool file is left.
+- `check_launcher_layout.py`: nothing moved; the offer, the tab, the
+  launch. With `--capture`: the Video8 1 min capture decoded in the tab is
+  byte-identical to the CLI's file (NTSC_VIDEO8, 6266008 bytes), as is the
+  demento SuperBeta capture (NTSC_BETAMAX_HIFI, 3079351 bytes).
+- `decode.py --selftest`: SELFTEST OK.
+
+Windows (source of the build clone at 311d880, the bundle's wheels, v3
+decoder, `windows` platform plugin, windows not shown):
+
+- `check_hifi_window.py --capture <Tape 22>`: 25 OK, 0 FAIL.
+- `check_launcher_layout.py --capture <demento SuperBeta>`: all OK, the
+  tab's file byte-identical to the CLI's (3079351 bytes).
+
+EXE: `decode-rust-gui-windows_4.4.1-32-g311d880_x86_64.exe`, 106890004
+bytes, sha256 B75EE717...218855FA, not signed, `SELFTEST OK`,
+`WINDOWS_ICON_OK`. The decoder builds were reused from the build of afd08af
+(no Rust change since).
+
+### Not verified
+
+- Sound: every preview check plays into a stand-in output. Whether the
+  three modes sound right, without gaps, on a real device is the user's
+  test.
+- The tab and the cleaned-up window on a real display.
+- Decode HiFi started together with a real video decode in a terminal (the
+  check replaces the terminal); the two decodes sharing the CPU.
+- A Hi8 capture (Video8 and SuperBeta were decoded in the tab), and a
+  Betamax capture slower than real time in a held preview.
