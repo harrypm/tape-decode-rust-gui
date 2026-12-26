@@ -7,7 +7,7 @@ use crate::optimized::{
     sum_algebraic, unwrap_angles, ScaleFieldParams, SincLut,
 };
 use crate::request::{ColorSystem, FieldOrderAction, LineSystem, WowInterpolation};
-use crate::spec::DecoderSpec;
+use crate::spec::{CompositeBurst, DecoderSpec};
 use num_traits::Float;
 use realfft::{ComplexToReal, RealToComplex};
 use rustfft::num_complex::Complex32;

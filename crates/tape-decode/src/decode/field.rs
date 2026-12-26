@@ -789,28 +789,19 @@ fn apply_burst_lock(
     field.burst_lock = Some(burst_lock);
 }
 
-/// Locks the lines of a composite NTSC field to its color burst. The
-/// subcarrier turns half a cycle per line, so on the output grid of four
-/// samples per cycle the burst of every other line has the same phase, and
-/// that phase is the field's place in the four-field color sequence. Each
-/// line with a burst is moved to bring its burst onto the sample grid, the
-/// others by the field's median move, which takes the wander of the
-/// subcarrier against the sync out of the chroma. A field whose bursts are
-/// too weak or too scattered to tell its phase is left on its sync.
-fn lock_composite_burst(field: &mut DecodedField, spec: &DecoderSpec) {
+/// The bursts of a composite field that are strong enough to time its lines
+/// by, as each line's number, output row and burst phase: the phase in
+/// degrees against a subcarrier of four output samples a cycle whose cosine
+/// peaks on the line's first sample. `None` when the field's bursts are too
+/// weak to go by.
+fn composite_bursts(field: &mut DecodedField, spec: &DecoderSpec) -> Option<Vec<(usize, usize, f32)>> {
     // The vertical interval's lines, up to 9, carry no burst.
     const FIRST_BURST_LINE: usize = 10;
-    // Least burst amplitude for a field to be locked to it, a quarter of
-    // the nominal 20 IRE.
+    // Least burst amplitude for a field to be timed by it, a quarter of the
+    // nominal 20 IRE.
     const MIN_BURST_IRE: f32 = 5.0;
     // A burst this far below the field's median is blanked.
     const RELIABLE_AMPLITUDE_RATIO: f32 = 0.5;
-    // Least mean resultant length of the lines' burst phasors for them to
-    // share a phase.
-    const MIN_COHERENCE: f32 = 0.5;
-    // Where the burst sits against the output's samples, which fall on the
-    // I and Q axes: 33 degrees off them.
-    const BURST_GRID_DEGREES: f32 = 33.0;
 
     let (burst_start, burst_end) = spec.burst_area;
     let outlinelen = field.outlinelen;
@@ -821,13 +812,10 @@ fn lock_composite_burst(field: &mut DecodedField, spec: &DecoderSpec) {
         0.0,
         Some(burst_end),
     );
-    // The line locations move below, so the picture's resample measures the
-    // field anew.
+    // The line locations move after this, so the picture's resample measures
+    // the field anew.
     field.wow_analysis = None;
-    // Each line's burst phase in degrees against a subcarrier whose cosine
-    // peaks on the line's first sample, less the half cycle of every other
-    // line, and its amplitude.
-    let bursts: Vec<(usize, f32, f32)> = field
+    let bursts: Vec<(usize, usize, f32, f32)> = field
         .output_lines()
         .filter(|&line| line >= FIRST_BURST_LINE)
         .map(|line| {
@@ -845,21 +833,153 @@ fn lock_composite_burst(field: &mut DecodedField, spec: &DecoderSpec) {
                     _ => q -= centred,
                 }
             }
-            let phase =
-                q.atan2(i).to_degrees() - 180.0 * (row % 2) as f32 - BURST_GRID_DEGREES;
-            (line, phase, 2.0 * i.hypot(q) / burst.len() as f32)
+            (
+                line,
+                row,
+                q.atan2(i).to_degrees(),
+                2.0 * i.hypot(q) / burst.len() as f32,
+            )
         })
         .collect();
 
-    let mut amplitudes: Vec<f32> = bursts.iter().map(|&(_, _, amplitude)| amplitude).collect();
+    let mut amplitudes: Vec<f32> = bursts.iter().map(|&(.., amplitude)| amplitude).collect();
     let median_amplitude = median_from_values(&mut amplitudes);
     if !(median_amplitude >= MIN_BURST_IRE * field.levels.hz_ire) {
+        return None;
+    }
+    Some(
+        bursts
+            .iter()
+            .filter(|&&(.., amplitude)| amplitude >= median_amplitude * RELIABLE_AMPLITUDE_RATIO)
+            .map(|&(line, row, phase, _)| (line, row, phase))
+            .collect(),
+    )
+}
+
+/// Moves each of the field's `moves`, a line and how far its burst is ahead
+/// of where it belongs in output samples, to bring the burst there, and the
+/// lines without one by `others`.
+fn move_lines_by_burst(field: &mut DecodedField, moves: &[(usize, f32)], others: f32) {
+    let outlinelen = field.outlinelen;
+    let linelocs = field
+        .linelocs
+        .as_mut()
+        .expect("a valid field has line locations");
+    let mut samples = vec![f64::from(others); linelocs.len()];
+    for &(line, ahead) in moves {
+        samples[line] = f64::from(ahead);
+    }
+    let last = linelocs.len() - 1;
+    let line_lengths: Vec<f64> = (0..linelocs.len())
+        .map(|line| {
+            let line = line.min(last - 1);
+            linelocs[line + 1] - linelocs[line]
+        })
+        .collect();
+    for ((location, samples), line_length) in linelocs.iter_mut().zip(samples).zip(line_lengths) {
+        *location += samples * line_length / outlinelen as f64;
+    }
+}
+
+/// Steadies the lines of a composite PAL field by its color burst, which
+/// times a line far more finely than its sync edge does in noise. The burst
+/// swings between two phases line by line and the subcarrier slips against
+/// the output's samples by a constant each line; twice the burst phase less
+/// twice that slip is free of both, and the same on every line of a source
+/// whose subcarrier holds to its sync. Each line with a burst is moved by
+/// its departure from the median of its neighbours, which follows a
+/// subcarrier that wanders against the sync and steps at a recorder's head
+/// switch without taking either for the lines' timing. A field whose
+/// departures are too scattered to be timing is left on its sync.
+fn steady_by_composite_burst(field: &mut DecodedField, spec: &DecoderSpec) {
+    // Lines either side of a line whose bursts give its trend.
+    const TREND_HALF_WINDOW: usize = 16;
+    // Least mean resultant length of the doubled departures' phasors for
+    // them to be timing rather than noise.
+    const MIN_COHERENCE: f32 = 0.5;
+    // Median absolute deviations beyond the field's median departure at
+    // which a line's burst is not taken.
+    const OUTLIER_MADS: f32 = 5.0;
+
+    let Some(bursts) = composite_bursts(field, spec) else {
+        return;
+    };
+    // Subcarrier cycles a line has beyond the output's quarter cycle samples.
+    let slip =
+        (spec.sys_fsc_mhz * spec.sys_line_period - field.outlinelen as f64 / 4.0) as f32 * 360.0;
+    let wrap = |degrees: f32| (degrees + 180.0).rem_euclid(360.0) - 180.0;
+    let doubled: Vec<f32> = bursts
+        .iter()
+        .map(|&(_, row, phase)| 2.0 * (phase + slip * row as f32))
+        .collect();
+    // Each line's departure from its neighbours' trend, in doubled degrees:
+    // the trend is the median of the neighbours' phases about their mean
+    // direction, which no burst lost to a dropout turns.
+    let departures: Vec<f32> = (0..doubled.len())
+        .map(|at| {
+            let window = &doubled[at.saturating_sub(TREND_HALF_WINDOW)
+                ..(at + TREND_HALF_WINDOW + 1).min(doubled.len())];
+            let (cos, sin) = window.iter().fold((0.0f32, 0.0f32), |(cos, sin), &phase| {
+                let (phase_sin, phase_cos) = phase.to_radians().sin_cos();
+                (cos + phase_cos, sin + phase_sin)
+            });
+            let mean = sin.atan2(cos).to_degrees();
+            let mut about_mean: Vec<f32> = window.iter().map(|&phase| wrap(phase - mean)).collect();
+            wrap(doubled[at] - mean - median_from_values(&mut about_mean))
+        })
+        .collect();
+    let (cos, sin) = departures
+        .iter()
+        .fold((0.0f32, 0.0f32), |(cos, sin), &departure| {
+            let (departure_sin, departure_cos) = departure.to_radians().sin_cos();
+            (cos + departure_cos, sin + departure_sin)
+        });
+    if cos.hypot(sin) < MIN_COHERENCE * departures.len() as f32 {
         return;
     }
+    // A departure this far beyond the field's is a burst lost to a dropout,
+    // and its line stays on its sync.
+    let mut sizes: Vec<f32> = departures.iter().map(|departure| departure.abs()).collect();
+    let median = median_from_values(&mut sizes);
+    for size in &mut sizes {
+        *size = (*size - median).abs();
+    }
+    let limit = median + OUTLIER_MADS * median_from_values(&mut sizes);
+    // A cycle is four output samples, and the departures are doubled.
+    let moves: Vec<(usize, f32)> = bursts
+        .iter()
+        .zip(departures)
+        .filter(|&(_, departure)| departure.abs() <= limit)
+        .map(|(&(line, ..), departure)| (line, departure / 180.0))
+        .collect();
+    move_lines_by_burst(field, &moves, 0.0);
+}
+
+/// Locks the lines of a composite NTSC field to its color burst. The
+/// subcarrier turns half a cycle per line, so on the output grid of four
+/// samples per cycle the burst of every other line has the same phase, and
+/// that phase is the field's place in the four-field color sequence. Each
+/// line with a burst is moved to bring its burst onto the sample grid, the
+/// others by the field's median move, which takes the wander of the
+/// subcarrier against the sync out of the chroma. A field whose bursts are
+/// too weak or too scattered to tell its phase is left on its sync.
+fn lock_composite_burst(field: &mut DecodedField, spec: &DecoderSpec) {
+    // Least mean resultant length of the lines' burst phasors for them to
+    // share a phase.
+    const MIN_COHERENCE: f32 = 0.5;
+    // Where the burst sits against the output's samples, which fall on the
+    // I and Q axes: 33 degrees off them.
+    const BURST_GRID_DEGREES: f32 = 33.0;
+
+    let Some(bursts) = composite_bursts(field, spec) else {
+        return;
+    };
+    // Each line's burst phase less the half cycle of every other line.
     let reliable: Vec<(usize, f32)> = bursts
         .iter()
-        .filter(|&&(_, _, amplitude)| amplitude >= median_amplitude * RELIABLE_AMPLITUDE_RATIO)
-        .map(|&(line, phase, _)| (line, phase))
+        .map(|&(line, row, phase)| {
+            (line, phase - 180.0 * (row % 2) as f32 - BURST_GRID_DEGREES)
+        })
         .collect();
     let (cos, sin) = reliable
         .iter()
@@ -905,25 +1025,7 @@ fn lock_composite_burst(field: &mut DecodedField, spec: &DecoderSpec) {
             .map(|&(_, samples)| samples)
             .collect::<Vec<_>>(),
     );
-
-    let linelocs = field
-        .linelocs
-        .as_mut()
-        .expect("a valid field has line locations");
-    let mut moves = vec![f64::from(median_ahead); linelocs.len()];
-    for &(line, samples) in &ahead {
-        moves[line] = f64::from(samples);
-    }
-    let last = linelocs.len() - 1;
-    let line_lengths: Vec<f64> = (0..linelocs.len())
-        .map(|line| {
-            let line = line.min(last - 1);
-            linelocs[line + 1] - linelocs[line]
-        })
-        .collect();
-    for ((location, samples), line_length) in linelocs.iter_mut().zip(moves).zip(line_lengths) {
-        *location += samples * line_length / outlinelen as f64;
-    }
+    move_lines_by_burst(field, &ahead, median_ahead);
 
     let first_field = field.is_first_field.unwrap_or(false);
     field.field_phase_id = Some(match (first_field, inverted) {
@@ -1101,8 +1203,12 @@ pub(crate) fn predecode_field_from_rawdecode(
                         *value += shift;
                     }
                 }
-                if spec.composite_burst_lock {
-                    lock_composite_burst(&mut pending_field, spec);
+                match spec.composite_burst {
+                    Some(CompositeBurst::Ntsc) => lock_composite_burst(&mut pending_field, spec),
+                    Some(CompositeBurst::Pal) => {
+                        steady_by_composite_burst(&mut pending_field, spec)
+                    }
+                    None => {}
                 }
                 NextField::At(nextfield)
             }

@@ -58,6 +58,15 @@ fn ire0_adjust_windows(sys_params: &SysParams, tbc_sample_rate: f64) -> Result<I
     })
 }
 
+/// The color burst of a composite signal, by the system that sends it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CompositeBurst {
+    /// One phase, half a subcarrier cycle on from line to line.
+    Ntsc,
+    /// Swinging between two phases line by line.
+    Pal,
+}
+
 /// The input's full scale in IRE at the nominal levels of a baseband
 /// capture, whose negative full scale is the sync tip.
 const BASEBAND_FULL_SCALE_IRE: f32 = 118.125;
@@ -189,9 +198,9 @@ pub struct DecoderSpec {
     pub(crate) rf_detect_chroma_track_phase: bool,
     pub(crate) rf_enable_color_killer: bool,
     pub(crate) rf_disable_burst_hsync: bool,
-    /// Lock the lines of a baseband NTSC capture to the color burst in its
-    /// composite signal.
-    pub(crate) composite_burst_lock: bool,
+    /// The color burst in a baseband capture's composite signal that its
+    /// lines are timed by, if any.
+    pub(crate) composite_burst: Option<CompositeBurst>,
     pub(crate) rf_disable_phase_correction: bool,
     pub(crate) rf_secam_carrier_servo: bool,
     pub(crate) secam_lo_trim: Option<f64>,
@@ -988,9 +997,12 @@ impl DecoderSpec {
             rf_detect_chroma_track_phase: request.rf_detect_chroma_track_phase,
             rf_enable_color_killer: request.rf_enable_color_killer,
             rf_disable_burst_hsync,
-            composite_burst_lock: baseband
-                && sys_params.color_system == ColorSystem::Ntsc
-                && !rf_disable_burst_hsync,
+            composite_burst: match sys_params.color_system {
+                _ if !baseband || rf_disable_burst_hsync => None,
+                ColorSystem::Ntsc => Some(CompositeBurst::Ntsc),
+                ColorSystem::Pal => Some(CompositeBurst::Pal),
+                ColorSystem::Secam | ColorSystem::Monochrome => None,
+            },
             rf_disable_phase_correction: request.rf_disable_phase_correction,
             rf_secam_carrier_servo,
             secam_lo_trim: request.secam_lo_trim,
