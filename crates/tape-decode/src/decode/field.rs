@@ -90,6 +90,15 @@ fn slice_empty_or_out_of_range(values: &[f32], min: f32, max: f32) -> bool {
     values.iter().any(|&value| value < min || value > max)
 }
 
+fn max_slice(values: &[f32]) -> f32 {
+    values.iter().copied().fold(f32::NEG_INFINITY, f32::max)
+}
+
+/// The median of the values, `None` of none.
+fn median_slice(values: &[f32]) -> Option<f32> {
+    (!values.is_empty()).then(|| median_from_values(&mut values.to_vec()))
+}
+
 fn round_ties_even_to_isize(value: f64) -> isize {
     value.round_ties_even() as isize
 }
@@ -113,6 +122,15 @@ fn refine_linelocs_hsync(
     let mut prev_porch_level = -1.0f32;
     let one_usec_samples = spec.freq;
     let normal_hsync_samples = normal_hsync_length as f64;
+    let composite = spec.baseband.is_some();
+    // The back porch from a microsecond clear of the sync pulse up to the
+    // active video, in samples from the start of the line. The burst on it
+    // is beyond the band of the low-passed signal the levels are read from.
+    let back_porch_samples = {
+        let start = spec.sys_hsync_pulse_us + 1.0;
+        let end = (spec.sys_active_video_us[0] - 0.3).max(start);
+        (start * one_usec_samples, end * one_usec_samples)
+    };
 
     for i in 0..initial_linelocs.len() {
         if (3..=6).contains(&i) || (is_pal && (1..=2).contains(&i)) {
@@ -150,20 +168,46 @@ fn refine_linelocs_hsync(
                 linebad[i] = 1;
                 linelocs_refined[i] = initial_linelocs[i];
             } else {
-                let porch_level = if prev_porch_level > 0.0 {
-                    prev_porch_level
-                } else {
-                    mean_slice(signed_bounds_slice(
-                        demod_05,
-                        round_ties_even_to_isize(zc - one_usec_samples),
-                        round_ties_even_to_isize(zc - (one_usec_samples * 0.5)),
-                    )) as f32
-                };
-                let sync_level = mean_slice(signed_bounds_slice(
+                // A composite source's blanking level is the line's own
+                // back porch where the pulse and what follows it stay below
+                // the picture, as an hsync with its burst or an equalizing
+                // pulse does; else, and off tape, the last line's, else the
+                // front porch. Behind the start of a broad pulse the porch
+                // is still sync tip, which is no blanking level.
+                let back_porch = (composite && max_slice(hsync_area) < ire_30)
+                    .then(|| {
+                        median_slice(signed_bounds_slice(
+                            demod_05,
+                            round_ties_even_to_isize(zc + back_porch_samples.0),
+                            round_ties_even_to_isize(zc + back_porch_samples.1),
+                        ))
+                    })
+                    .flatten()
+                    .filter(|&level| level > zc_threshold);
+                let porch_level = back_porch.unwrap_or_else(|| {
+                    if prev_porch_level > 0.0 {
+                        prev_porch_level
+                    } else {
+                        mean_slice(signed_bounds_slice(
+                            demod_05,
+                            round_ties_even_to_isize(zc - one_usec_samples),
+                            round_ties_even_to_isize(zc - (one_usec_samples * 0.5)),
+                        )) as f32
+                    }
+                });
+                // The sync tip from 1 us into the pulse: a composite
+                // source's by the median, which an equalizing pulse ending
+                // inside the window leaves alone, a tape's by the mean.
+                let sync_tip = signed_bounds_slice(
                     demod_05,
                     round_ties_even_to_isize(zc + one_usec_samples),
                     round_ties_even_to_isize(zc + (one_usec_samples * 2.5)),
-                )) as f32;
+                );
+                let sync_level = if composite {
+                    median_slice(sync_tip).unwrap_or(f32::NAN)
+                } else {
+                    mean_slice(sync_tip) as f32
+                };
 
                 let zc2 = calczc_do(demod_05, ll1, (porch_level + sync_level) / 2.0, 400, 0);
                 if !zc2.is_nan() && (zc2 - zc).abs() < (one_usec_samples / 2.0) {
