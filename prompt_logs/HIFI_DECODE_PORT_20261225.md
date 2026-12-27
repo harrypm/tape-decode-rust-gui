@@ -634,3 +634,53 @@ bytes, sha256 B75EE717...218855FA, not signed, `SELFTEST OK`,
   check replaces the terminal); the two decodes sharing the CPU.
 - A Hi8 capture (Video8 and SuperBeta were decoded in the tab), and a
   Betamax capture slower than real time in a held preview.
+
+## Fifth round: notice buttons, transport marks, merge into master (2026-12-26/27)
+
+Reported with a screenshot of the overwrite question: "yes/no etc are not
+clean, also not hearing anything now", then "Play/Pause are also not scaled
+properly", then "after Icon and sub-window fixups, lets merge this into
+main".
+
+### Fixes (bc744ec)
+
+- Notices: the window's style sheet gives `QPushButton` a border and no
+  padding, so Yes/No and OK were as small as their text (measured after the
+  fix on Windows: 86 x 24 px). Buttons of a `QMessageBox` or `QInputDialog`
+  have a minimum size and padding. The overwrite question names the file
+  and its folder on a line each instead of wrapping the path.
+- Play, Pause and Stop: the characters "▶", "||" and "■" are drawn by Segoe
+  UI at three sizes. They are drawn icons of one size.
+
+### "Not hearing anything"
+
+- The EXE running at the time of the report was the earlier build
+  (4.4.1-26-ga07f1ed, started 05:13:13); the new build's file had not been
+  read since it was built. The report is of the earlier build; which button
+  was pressed is not known (Play plays nothing).
+- `AudioOutput` is the same code in both builds. From source on Windows with
+  the real `QAudioSink` on the PC's default output (VB-Main, Voicemeeter):
+  the sink is active, without error, and takes 176400 bytes a second. The
+  endpoint's peak meter (IAudioMeterInformation) reads 0 before a Preview
+  only of Tape 22 and up to 0.09 during it, at a sink volume of 0.15.
+- Not established: sound from the loudspeakers, which is past Voicemeeter.
+
+### Merge
+
+`feat/hifi-decode` (25 commits, to bc744ec) merged into master (51f96bc,
+ten commits of CVBS and tape sync since the branch's base) with a merge
+commit; no conflicts. On the merged tree, Decode PC:
+
+- `cargo build --release` without warnings; `cargo test --release`: 58
+  passed, 0 failed.
+- `decode.py --selftest`: SELFTEST OK.
+- `check_hifi_window.py --capture <Tape 22>`: 27 OK, 0 FAIL.
+- `check_launcher_layout.py --capture <Video8 1 min>`: 10 OK, 0 FAIL, the
+  tab's file byte-identical to the CLI's (6266008 bytes).
+- `hifi-decode` of the PAL VHS fixture, Tape 22 and the demento SuperBeta
+  capture: byte-identical to the files the branch wrote before the merge
+  (958793, 3546616, 3079351 bytes).
+
+Not verified: the fixes and the previews by eye and ear on the EXE; a video
+decode compared before and after the merge (the merge changes no file of
+the video decode that master changed).
