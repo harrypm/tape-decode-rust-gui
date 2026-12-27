@@ -660,10 +660,24 @@ main".
   was pressed is not known (Play plays nothing).
 - `AudioOutput` is the same code in both builds. From source on Windows with
   the real `QAudioSink` on the PC's default output (VB-Main, Voicemeeter):
-  the sink is active, without error, and takes 176400 bytes a second. The
-  endpoint's peak meter (IAudioMeterInformation) reads 0 before a Preview
-  only of Tape 22 and up to 0.09 during it, at a sink volume of 0.15.
-- Not established: sound from the loudspeakers, which is past Voicemeeter.
+  the sink is active, without error, and takes 176400 bytes a second. A
+  440 Hz tone of amplitude 0.05 fed through `AudioOutput` holds the
+  endpoint's peak meter (IAudioMeterInformation) at 0.050 for its 3 s. (A
+  first test with a Preview only of Tape 22 showed two spikes and was read
+  as audio; Tape 22 is near silent but for pops at 2 s and 6 s, so it
+  showed nothing.)
+- Sound from a real output device: confirmed by the user on the EXE of
+  62db462 ("Sound confirmed on real hardware"), after first hearing nothing
+  in the preview modes; the PC's default output is Voicemeeter's virtual
+  VB-Main.
+
+### Transport row (a03af4a)
+
+Reported on the EXE of 62db462: icons and notices fixed, the icons "a bit
+shifted lack of spacing"; asked back, the Preview/Play/Pause/Stop row is
+too tight to the box above (2 px; the marks measure centred in the
+screenshot). The row has 8 px above it (`TRANSPORT_GAP`).
+`check_hifi_window.py`: 28 OK, 0 FAIL on Linux and on Windows.
 
 ### Merge
 
