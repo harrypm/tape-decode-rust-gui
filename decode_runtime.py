@@ -57,6 +57,8 @@ def _inside_bundle(entry: str, bundle: Path) -> bool:
 
 # What the host had in the variables the bundle replaces for its own Qt.
 _host_qt_environment: dict[str, Optional[str]] = {}
+# Keeps the bundled Qt's folder on the DLL search path for the process's life.
+_dll_directories: list = []
 
 
 def isolate_qt_environment() -> None:
@@ -88,8 +90,14 @@ def isolate_qt_environment() -> None:
         # are loaded by full path, every later lookup by name resolves to them.
         qt_bin = qt_root / "bin"
         os.environ["PATH"] = f"{qt_bin}{os.pathsep}{os.environ.get('PATH', '')}"
-        for module in ("Qt6Core", "Qt6Gui", "Qt6Widgets"):
-            ctypes.WinDLL(str(qt_bin / f"{module}.dll"))
+        for module in ("Qt6Core", "Qt6Gui", "Qt6Widgets", "Qt6Network", "Qt6Multimedia"):
+            library = qt_bin / f"{module}.dll"
+            if library.is_file():
+                ctypes.WinDLL(str(library))
+        # With such a Qt6Core.dll present PyQt6 names the executable's folder
+        # as the place to find Qt, and Python loads extension modules without
+        # looking at PATH: the other bundled Qt libraries need naming too.
+        _dll_directories.append(os.add_dll_directory(str(qt_bin)))
 
 
 def child_environment(extra: Optional[Mapping[str, str]] = None) -> dict[str, str]:
@@ -525,6 +533,14 @@ def flattened_is_baseband(data: dict) -> bool:
     """Whether a flattened profile decodes a baseband composite capture (CVBS)
     rather than an FM recording."""
     return bool(data["decoder_params"].get("baseband", False))
+
+
+def flattened_fm_audio_system(data: dict) -> Optional[str]:
+    """The standard of a flattened profile's FM audio ("vhs_hifi", "video8_afm"
+    or "beta_hifi"), which hifi-decode decodes; None when the format records no
+    FM audio or its audio is not decoded."""
+    channels = data["decoder_params"].get("fm_audio_channels")
+    return channels.get("system") if isinstance(channels, dict) else None
 
 
 def flattened_is_composite(data: dict) -> bool:

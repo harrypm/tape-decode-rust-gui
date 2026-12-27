@@ -1,8 +1,10 @@
+mod audio_out;
 mod cli;
 mod cpu_level;
 mod decode;
 mod fields_match;
 mod flac;
+mod hifi;
 mod metadata;
 mod os;
 mod profiles;

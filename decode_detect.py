@@ -49,11 +49,13 @@ _EXTENSION_FORMATS = {
     ".flac": "flac",
     ".ldf": "flac",
     ".u8": "u8",
+    ".r8": "u8",
     ".s8": "s8",
     ".s16": "s16le",
     ".s16le": "s16le",
     ".u16": "u16le",
     ".u16le": "u16le",
+    ".r16": "u16le",
     ".f32": "f32le",
     ".f32le": "f32le",
 }

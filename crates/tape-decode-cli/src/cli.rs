@@ -73,7 +73,7 @@ enum CliIre0AdjustMode {
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
-enum CliSampleFormat {
+pub(crate) enum CliSampleFormat {
     /// Unsigned 8-bit samples.
     U8,
     /// Signed 8-bit samples.
@@ -115,6 +115,8 @@ struct Cli {
 enum Command {
     /// Decode an RF capture.
     Decode(DecodeArgs),
+    /// Decode the FM audio (VHS HiFi, Video8 and Hi8 AFM, Betamax HiFi) of an RF capture to an audio file.
+    HifiDecode(crate::hifi::HifiDecodeArgs),
     /// Flatten a named profile and write it to a JSON file.
     WriteProfile(WriteProfileArgs),
     /// List the names of all embedded profiles.
@@ -383,7 +385,7 @@ struct CompareArgs {
     float_rel_tol: f64,
 }
 
-fn parse_frequency(value: &str) -> Result<f64> {
+pub(crate) fn parse_frequency(value: &str) -> Result<f64> {
     let value = value.trim();
     let suffix_start = value
         .find(|ch: char| !matches!(ch, '0'..='9' | '.' | '-' | '+' | 'e' | 'E'))
@@ -402,6 +404,7 @@ fn parse_frequency(value: &str) -> Result<f64> {
 pub fn run_cli() -> Result<()> {
     match Cli::parse().command {
         Command::Decode(args) => run_decode(args),
+        Command::HifiDecode(args) => crate::hifi::run(args),
         Command::WriteProfile(args) => run_write_profile(args),
         Command::ListProfiles(args) => run_list_profiles(args),
         Command::Compare(args) => run_compare(args),
@@ -414,7 +417,7 @@ pub fn run_cli() -> Result<()> {
 
 /// The decode profile: an embedded profile or a profile file, with a vhs-decode
 /// params file's overrides applied.
-fn resolve_profile(
+pub(crate) fn resolve_profile(
     profile: Option<&str>,
     profile_file: Option<&Path>,
     params_file: Option<&Path>,
@@ -433,7 +436,7 @@ fn resolve_profile(
 }
 
 /// Log to standard error at info level (debug with `debug`), or as RUST_LOG says.
-fn init_logging(debug: bool) {
+pub(crate) fn init_logging(debug: bool) {
     let filter = if debug { "debug" } else { "info" };
     let _ = tracing_subscriber::fmt()
         .with_writer(io::stderr)

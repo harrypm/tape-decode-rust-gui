@@ -5,7 +5,12 @@ Renders off-screen with the launcher's own Fusion dark theme into
 docs/images/:
 - launcher-dark.png: a VHS NTSC LP capture detected from its file name;
 - launcher-format-dark.png: the Format dropdown open on βmax;
-- launcher-update-menu-dark.png: the Update menu open.
+- launcher-update-menu-dark.png: the Update menu open;
+- launcher-hifi-dark.png: the hifi-decode tool on a VHS PAL HiFi capture;
+- launcher-hifi-window-dark.png: the HiFi-Decode window on that capture, its
+  expander controls open.
+- launcher-hifi-tab-dark.png: Decode HiFi ticked for a Hi8 capture, the HiFi
+  decoder tab in front.
 
 Open dropdowns and menus are separate windows, so they are painted onto the
 window image at their anchor. Needs a built tape-decode for the profile list.
@@ -95,4 +100,35 @@ image = with_popup(menu, bar.mapTo(window, corner))
 menu.hide()
 image.save(str(args.out / "launcher-update-menu-dark.png"))
 
-print(f"wrote {args.out}/launcher-dark.png, launcher-format-dark.png, launcher-update-menu-dark.png")
+window.input_edit.setText("/captures/VHS_PAL_SP_Concert_Tape_07_hifi_rf_8-bit_10msps.flac")
+window.tool_combo.setCurrentIndex(
+    [tool.subcommand for tool in decode_launcher.TOOLS].index("hifi-decode")
+)
+pump(2.0)
+window.grab().save(str(args.out / "launcher-hifi-dark.png"))
+
+window._open_hifi_window()
+hifi = window._hifi_window
+hifi.threads_spinbox.setValue(8)
+for section in hifi._sections:
+    if section.title.text().startswith("Expander Controls"):
+        section.set_collapsed(False)
+pump(1.0)
+hifi.grab().save(str(args.out / "launcher-hifi-window-dark.png"))
+hifi.close()
+
+window.tool_combo.setCurrentIndex(0)
+window.input_edit.setText("/captures/Hi8_PAL_SP_Holiday_Tape_03_40msps.flac")
+pump(2.0)
+window.decode_hifi_check.setChecked(True)
+pump(0.5)
+window.tab_bar.setCurrentIndex(1)
+window._hifi_panel.threads_spinbox.setValue(8)
+pump(1.0)
+window.grab().save(str(args.out / "launcher-hifi-tab-dark.png"))
+
+print(
+    f"wrote {args.out}/launcher-dark.png, launcher-format-dark.png, "
+    "launcher-update-menu-dark.png, launcher-hifi-dark.png, launcher-hifi-window-dark.png, "
+    "launcher-hifi-tab-dark.png"
+)

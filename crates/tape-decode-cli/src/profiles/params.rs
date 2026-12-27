@@ -140,6 +140,8 @@ const RF_GROUPS: &[OptionalGroup] = &[
             // tape-decode's own: the second head's carriers (Beta Hi-Fi).
             ("fm_audio_channel_2_freq", "channel_2_freq"),
             ("fm_audio_channel_3_freq", "channel_3_freq"),
+            // tape-decode's own: the standard the audio is recorded to.
+            ("fm_audio_system", "system"),
         ],
         enabled_by: &["fm_audio_channel_0_freq", "fm_audio_channel_1_freq"],
     },
