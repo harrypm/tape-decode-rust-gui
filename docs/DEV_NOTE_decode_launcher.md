@@ -177,14 +177,24 @@ the form's capture unless it is decoding.
 - The preview plays through `AudioOutput`, a `QAudioSink`, at 44100 Hz
   (Betamax HiFi 48000 Hz). Every sample the decoder sends goes into a
   `PreviewSpool` and from there to the device as it has room
-  (`_feed_output`), so all of the audio is heard at the speed it was
-  recorded. "Preview real-time" and "Preview only" keep the spool in memory
-  and stop taking audio from the decoder once `PREVIEW_AHEAD_SECONDS` wait
-  (`_decoder_held`), which holds the decoder as Pause does. "Preview with
-  decode" never holds it: its spool is a temporary file beside the output
-  file, and playing goes on after the decoder has ended (`_decode_speed` is
-  set from then on). Playing starts with `PREVIEW_START_SECONDS` of audio
-  waiting and, after running dry, with `PREVIEW_REFILL_SECONDS`. A preview
+  (`_feed_output`), so all of the audio is heard. "Preview only" keeps the
+  spool in memory and stops taking audio from the decoder once
+  `PREVIEW_AHEAD_SECONDS` wait (`_decoder_held`), which holds the decoder
+  as Pause does. "Preview with decode" and "Preview real-time" never hold
+  it: their spool is a temporary file beside the output file, and playing
+  goes on after the decoder has ended (`_decode_speed` is set from then on).
+  "Preview with decode" plays at the speed the audio was recorded.
+  "Preview real-time" plays as fast as the decoder (`_follow_decoder`): its
+  speed, measured from the arrivals of audio over
+  `PREVIEW_SPEED_WINDOW_SECONDS`, rounded down to one of `PREVIEW_SPEEDS`
+  (1x to 10x). A faster step is taken once the decoder is
+  `PREVIEW_SPEED_MARGIN` faster than it and `PREVIEW_SPEED_LEAD_SECONDS` of
+  playing at it wait; a slower one as soon as the decoder is slower or less
+  than `PREVIEW_SPEED_LOW_SECONDS` of playing waits. `SpeedUp` plays the
+  audio faster with its pitch raised as much, each frame the mean of the
+  frames it stands for. Playing starts with `PREVIEW_START_SECONDS` of
+  audio waiting and, after running dry, with `PREVIEW_REFILL_SECONDS` (of
+  playing at the current speed). A preview
   decodes without spectral noise reduction and fine tuning, and "Preview
   only" decodes to `-` in stereo.
 - The capture's sample format is not a control: `capture_input_format`

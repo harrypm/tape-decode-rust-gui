@@ -3,8 +3,9 @@
 
 File rows, option sections that fold away, dials with a text box each and
 transport buttons. Play decodes the capture's FM audio to a file with
-`tape-decode hifi-decode`; Preview also plays all of the audio at the speed
-it was recorded; Pause holds the decode; Stop ends it with the file finished.
+`tape-decode hifi-decode`; Preview also plays all of the audio, at the speed
+it was recorded or, in Preview real-time, as fast as the decoder up to ten
+times; Pause holds the decode; Stop ends it with the file finished.
 The window also serves as a panel inside another window.
 """
 from __future__ import annotations
@@ -20,8 +21,10 @@ import sys
 import tempfile
 import threading
 import time
+from array import array
 from collections import deque
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -149,6 +152,17 @@ PREVIEW_AHEAD_SECONDS = 30.0
 # much after the decoder fell behind.
 PREVIEW_START_SECONDS = 1.0
 PREVIEW_REFILL_SECONDS = 5.0
+# Preview real-time plays as fast as the decoder, rounded down to one of these.
+PREVIEW_SPEEDS = (1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0)
+# The decoder's speed is taken from the audio it sent over this long; it sends
+# audio in bursts of up to a few seconds.
+PREVIEW_SPEED_WINDOW_SECONDS = 10.0
+# A faster playing speed is taken once the decoder is this much faster than it
+# and this many seconds of playing at it wait; a slower one once less than
+# PREVIEW_SPEED_LOW_SECONDS of playing waits.
+PREVIEW_SPEED_MARGIN = 1.05
+PREVIEW_SPEED_LEAD_SECONDS = 3.0
+PREVIEW_SPEED_LOW_SECONDS = 1.0
 
 POLL_MILLISECONDS = 20
 # Longest wait for the audio device to play out what a preview ended with.
@@ -611,6 +625,52 @@ class PreviewSpool:
             self._file.close()
         self._file = None
         self._chunks.clear()
+
+
+def preview_speed(decoder_speed: float) -> float:
+    """The fastest of PREVIEW_SPEEDS that is not faster than `decoder_speed`."""
+    return max((speed for speed in PREVIEW_SPEEDS if speed <= decoder_speed), default=PREVIEW_SPEEDS[0])
+
+
+class SpeedUp:
+    """16-bit stereo audio played `speed` times as fast, its pitch raised as
+    much: each frame put out is the mean of the frames it stands for. A speed
+    of p/q takes p frames for every q put out; frames short of p wait for the
+    next call."""
+
+    def __init__(self) -> None:
+        self._rest = b""
+
+    def clear(self) -> None:
+        self._rest = b""
+
+    def convert(self, data: bytes, speed: float) -> bytes:
+        data = self._rest + data
+        if speed == 1.0:
+            self._rest = b""
+            return data
+        ratio = Fraction(speed).limit_denominator(8)
+        taken, put = ratio.numerator, ratio.denominator
+        whole = len(data) // (4 * taken) * (4 * taken)
+        self._rest = data[whole:]
+        if not whole:
+            return b""
+        samples = array("h")
+        samples.frombytes(data[:whole])
+        if sys.byteorder == "big":
+            samples.byteswap()
+        blocks = whole // (4 * taken)
+        out = array("h", bytes(4 * put * blocks))
+        bounds = [index * taken // put for index in range(put + 1)]
+        for channel in (0, 1):
+            frames = samples[channel::2]
+            for index in range(put):
+                first, length = bounds[index], bounds[index + 1] - bounds[index]
+                sums = map(sum, zip(*(frames[first + offset::taken] for offset in range(length))))
+                out[2 * index + channel::2 * put] = array("h", [int(total / length) for total in sums])
+        if sys.byteorder == "big":
+            out.byteswap()
+        return out.tobytes()
 
 
 class AudioOutput:
@@ -1168,8 +1228,17 @@ class HifiDecodeWindow(QMainWindow):
         self._process: Optional[DecodeProcess] = None
         self._run_preview = False
         self._run_to_file = True
-        # Whether the preview holds the decoder to what has been heard.
+        # Whether the preview holds the decoder to what has been heard
+        # (Preview only).
         self._run_held = False
+        # Whether the preview plays as fast as the decoder (Preview real-time),
+        # at what speed, the decoder's latest speed, and (time, seconds
+        # decoded) at each arrival of audio.
+        self._run_fast = False
+        self._play_speed = 1.0
+        self._decoder_speed = 0.0
+        self._speed_up = SpeedUp()
+        self._decoded_history: deque = deque()
         self._run_input = ""
         self._run_output = ""
         self._stop_requested = False
@@ -1544,11 +1613,12 @@ class HifiDecodeWindow(QMainWindow):
         self.preview_mode_combo = QComboBox(self)
         self.preview_mode_combo.addItems(PREVIEW_MODES)
         self.preview_mode_combo.setToolTip(
-            "Every mode plays all of the audio at 1x real-time.\n"
-            "Preview with decode: decode to file at full speed + play from the start behind it\n"
+            "Every mode plays all of the audio.\n"
+            "Preview with decode: decode to file at full speed + play at 1x from the start behind it\n"
             "  (the audio waits in a temporary file beside the output, about 10 MB a minute)\n"
-            f"Preview real-time: decode to file as it plays, up to {PREVIEW_AHEAD_SECONDS:g} s ahead\n"
-            "Preview only: as real-time, no file output"
+            "Preview real-time: decode to file at full speed + play as fast as the decoder,\n"
+            f"  {', '.join(f'{speed:g}' for speed in PREVIEW_SPEEDS)}x, the pitch rising with it\n"
+            f"Preview only: play at 1x, the decoder held up to {PREVIEW_AHEAD_SECONDS:g} s ahead, no file output"
         )
         row, _label = _labelled_row("Preview Mode", self.preview_mode_combo)
         section.inner_layout.addLayout(row)
@@ -1978,6 +2048,7 @@ class HifiDecodeWindow(QMainWindow):
             return
         self._paused = False
         self._paused_seconds += time.monotonic() - self._pause_started
+        self._decoded_history.clear()
         self._process.set_paused(False)
         if self._output is not None:
             self._output.set_paused(False)
@@ -2049,7 +2120,12 @@ class HifiDecodeWindow(QMainWindow):
         self._process = process
         self._run_preview = preview
         self._run_to_file = to_file
-        self._run_held = preview and settings.preview_mode != PREVIEW_WITH_DECODE
+        self._run_held = preview and settings.preview_mode == PREVIEW_ONLY
+        self._run_fast = preview and settings.preview_mode == PREVIEW_REAL_TIME
+        self._play_speed = 1.0
+        self._decoder_speed = 0.0
+        self._speed_up.clear()
+        self._decoded_history.clear()
         self._run_input = settings.input_file
         self._run_output = settings.output_file if to_file else ""
         self._stop_requested = False
@@ -2150,24 +2226,53 @@ class HifiDecodeWindow(QMainWindow):
         frame_bytes = self._wav.frame_bytes
         if self._buffering:
             wanted = PREVIEW_REFILL_SECONDS if self._played_bytes else PREVIEW_START_SECONDS
-            short = spool.waiting() < int(wanted * self._audio_byte_rate())
+            short = spool.waiting() < int(wanted * self._play_speed * self._audio_byte_rate())
             # A held decoder sends no more: what waits is all there will be.
             if short and not self._audio_ended and not self._decoder_held():
                 return
             self._buffering = False
         while True:
             if not self._unplayed:
-                room = min(output.free_bytes(), spool.waiting()) // frame_bytes * frame_bytes
-                if room <= 0:
+                room = output.free_bytes() // frame_bytes
+                taken = min(spool.waiting() // frame_bytes, math.ceil(room * self._play_speed)) * frame_bytes
+                if room <= 0 or taken <= 0:
                     break
-                self._unplayed = spool.read(room)
+                data = spool.read(taken)
+                self._played_bytes += len(data)
+                self._unplayed = self._speed_up.convert(data, self._play_speed) if self._run_fast else data
+                continue
             written = output.write(self._unplayed)
             if written <= 0:
                 break
-            self._played_bytes += written
             self._unplayed = self._unplayed[written:]
         if not self._unplayed and spool.waiting() < frame_bytes and not self._audio_ended:
             self._buffering = True
+
+    def _follow_decoder(self) -> None:
+        """Preview real-time's playing speed: the decoder's latest speed,
+        rounded down to one of PREVIEW_SPEEDS. It rises once the decoder is a
+        margin faster and enough audio waits to play at the faster speed; it
+        falls as soon as the decoder is slower or little audio waits."""
+        now = time.monotonic()
+        decoded = self._decoded_seconds()
+        arrivals = self._decoded_history
+        if not arrivals or decoded > arrivals[-1][1]:
+            arrivals.append((now, decoded))
+        while len(arrivals) > 2 and now - arrivals[1][0] > PREVIEW_SPEED_WINDOW_SECONDS:
+            arrivals.popleft()
+        span = arrivals[-1][0] - arrivals[0][0]
+        rate = self._audio_byte_rate()
+        if self._audio_ended or span < PREVIEW_SPEED_WINDOW_SECONDS / 4 or not rate or self._spool is None:
+            return
+        self._decoder_speed = (arrivals[-1][1] - arrivals[0][1]) / span
+        waiting = self._spool.waiting() / rate
+        faster = preview_speed(self._decoder_speed / PREVIEW_SPEED_MARGIN)
+        if faster > self._play_speed and waiting >= PREVIEW_SPEED_LEAD_SECONDS * faster:
+            self._play_speed = faster
+        elif self._decoder_speed < self._play_speed:
+            self._play_speed = preview_speed(self._decoder_speed)
+        elif waiting < PREVIEW_SPEED_LOW_SECONDS * self._play_speed and not self._buffering:
+            self._play_speed = preview_speed(self._play_speed - 0.01)
 
     def _poll(self) -> None:
         process = self._process
@@ -2199,6 +2304,8 @@ class HifiDecodeWindow(QMainWindow):
                 except ValueError as error:
                     self._log_lines.append(("ERROR", str(error)))
                     process.kill()
+            if self._run_fast:
+                self._follow_decoder()
             self._feed_output()
 
         if self._stop_requested and time.monotonic() > self._stop_deadline:
@@ -2242,6 +2349,8 @@ class HifiDecodeWindow(QMainWindow):
             text += f" {clock_text(position)}"
             if self._total_seconds:
                 text += f" of {clock_text(self._total_seconds)} ({min(100.0, 100.0 * position / self._total_seconds):.0f} %)"
+            if playing and self._run_fast:
+                text += f" at {self._play_speed:g}×"
             if playing and not self._run_held:
                 if self._decode_speed is not None:
                     text += "  ·  the file is decoded"

@@ -10,7 +10,9 @@ Opens the window off-screen and checks that
 - the commands it builds from its controls are the expected ones;
 - a capture's sample format is found by itself;
 - a preview's audio waits in order, and playing waits for audio at the start
-  and after running dry.
+  and after running dry;
+- Preview real-time's speeds, and its audio played faster, are the expected
+  ones.
 
 With `--capture`, a FLAC RF capture of at least 20 s whose name states its
 format and TV standard, it also decodes through the window with a built
@@ -18,8 +20,9 @@ tape-decode:
 - Play writes the file `tape-decode hifi-decode` writes;
 - Pause holds the decoder and what it resumed to is the same file;
 - Stop leaves a finished file holding the start of the audio;
-- Preview only and Preview real-time play every sample with the decoder held
-  to the playback, the second writing the file as well;
+- Preview only plays every sample with the decoder held to the playback;
+- Preview real-time decodes the file at full speed and plays every sample as
+  fast as the decoder, at speeds of PREVIEW_SPEEDS;
 - Preview with decode decodes the file at full speed and plays every sample
   behind it.
 
@@ -31,11 +34,13 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import wave
+from fractions import Fraction
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -389,6 +394,47 @@ check(waits and starts and refills and ends, "playing waits for audio at the sta
 window._output = window._spool = None
 window.close()
 
+
+def faster_reference(frames: list[tuple[int, int]], speed: float) -> bytes:
+    """`frames` played `speed` times as fast, one window at a time."""
+    ratio = Fraction(speed).limit_denominator(8)
+    taken, put = ratio.numerator, ratio.denominator
+    bounds = [index * taken // put for index in range(put + 1)]
+    played = bytearray()
+    for block in range(len(frames) // taken):
+        for index in range(put):
+            window_frames = frames[block * taken + bounds[index]:block * taken + bounds[index + 1]]
+            played += struct.pack(
+                "<hh", *(int(sum(frame[channel] for frame in window_frames) / len(window_frames)) for channel in (0, 1))
+            )
+    return bytes(played)
+
+
+# Preview real-time's speeds, and audio played faster: each frame the mean of
+# the frames it stands for, whatever pieces the audio comes in.
+speeds = [gui.preview_speed(speed) for speed in (0.4, 1.0, 1.3, 1.99, 2.0, 2.6, 7.9, 9.99, 10.0, 37.0)]
+frames_in = [((n * 7919) % 65536 - 32768, (n * 104729) % 65536 - 32768) for n in range(6000)]
+raw = b"".join(struct.pack("<hh", *frame) for frame in frames_in)
+faster_ok = True
+for speed in gui.PREVIEW_SPEEDS:
+    changer = gui.SpeedUp()
+    played = bytearray()
+    position = turn = 0
+    while position < len(raw):
+        size = (1, 7, 64, 333, 2)[turn % 5] * 4
+        played += changer.convert(raw[position:position + size], speed)
+        position += size
+        turn += 1
+    wanted = faster_reference(frames_in, speed)
+    if bytes(played) != wanted or abs(len(played) / 4 - len(frames_in) / speed) > 10:
+        faster_ok = False
+        print(f"    {speed:g}x: {len(played)} bytes for {len(wanted)}")
+check(
+    speeds == [1.0, 1.0, 1.25, 1.5, 2.0, 2.5, 6.0, 8.0, 10.0, 10.0] and faster_ok,
+    "Preview real-time's speeds and its audio played faster",
+    str(speeds),
+)
+
 # ------------------------------------------------------------------ decodes
 
 if args.capture is None:
@@ -508,6 +554,7 @@ subprocess.run(command, check=True, capture_output=True, env=child_environment()
 with wave.open(str(preview_reference), "rb") as stream:
     preview_audio = stream.readframes(stream.getnframes())
 preview_seconds = len(preview_audio) / (44100 * 4)
+expected_frames = len(preview_audio) // 4
 gui.AudioOutput.unavailable_reason = staticmethod(lambda: "")
 outputs: list[RecordingOutput] = []
 
@@ -556,23 +603,76 @@ check(
     f"{len(outputs[0].data) if outputs else 0} of {len(preview_audio)} bytes, {window.status_label.text()}, {messages}",
 )
 window.close()
+gui.PREVIEW_AHEAD_SECONDS = ahead
 
-# Preview real-time: the same, and the file of a decode at the preview rate.
-window = previewing(out / "preview_real_time.flac", gui.PREVIEW_REAL_TIME)
-pump(4.0)
-held = window._process is not None and window._process.exit_code() is None and lead_seconds(window) < gui.PREVIEW_AHEAD_SECONDS + 1.0
+# Preview real-time: the file decoded at the decoder's own speed, and every
+# sample played as fast as the decoder, rounded down to a speed of
+# PREVIEW_SPEEDS. Four decoder threads keep the decode long enough to watch the
+# speed follow it.
+conversions: list[tuple[int, float]] = []
+too_fast: list[tuple[float, float]] = []
+changes: list[tuple[float, float, float]] = []
+outputs.clear()
+window = new_window(out / "preview_real_time.flac", 4)
+window._open_output = lambda rate: outputs.append(RecordingOutput(rate)) or outputs[-1]
+window.preview_mode_combo.setCurrentIndex(gui.PREVIEW_REAL_TIME)
+convert, follow = window._speed_up.convert, window._follow_decoder
+
+
+def converting(data: bytes, speed: float) -> bytes:
+    conversions.append((len(data), speed))
+    return convert(data, speed)
+
+
+def following() -> None:
+    before = window._play_speed
+    follow()
+    if window._play_speed != before:
+        changes.append((round(time.monotonic() - started, 1), window._play_speed, round(window._decoder_speed, 2)))
+    if window._play_speed > before and window._play_speed > window._decoder_speed:
+        too_fast.append((window._play_speed, window._decoder_speed))
+
+
+window._speed_up.convert, window._follow_decoder = converting, following
+started = time.monotonic()
+window.on_preview_clicked()
+speeds_seen: set[float] = set()
+statuses: set[str] = set()
+end = time.monotonic() + 300.0
+while window._decode_speed is None and window._process is not None and time.monotonic() < end:
+    pump(0.05)
+    speeds_seen.add(window._play_speed)
+    statuses.add(window.status_label.text())
+heard_when_decoded = window._played_seconds()
+decoder_speed = window._decode_speed or 0.0
+file_frames = flac_frames(out / "preview_real_time.flac")
 if outputs:
     outputs[0].speed = 40.0
 finished = wait_stopped(window)
-expected_frames = len(preview_audio) // 4
+fastest = max(speeds_seen)
 check(
-    held and finished and bytes(outputs[0].data) == preview_audio
-    and flac_frames(out / "preview_real_time.flac") == expected_frames and not messages,
-    "Preview real-time plays every sample and writes the file",
-    f"{flac_frames(out / 'preview_real_time.flac')} frames for {expected_frames}, {window.status_label.text()}, {messages}",
+    finished and fastest > 1.0 and speeds_seen <= set(gui.PREVIEW_SPEEDS) and not too_fast
+    and heard_when_decoded < preview_seconds and any(f" at {fastest:g}×" in status for status in statuses)
+    and file_frames == expected_frames,
+    "Preview real-time decodes at full speed and plays as fast as the decoder",
+    f"speeds {sorted(speeds_seen)}, faster than the decoder {too_fast}, decoder {decoder_speed:.1f}x, "
+    f"{heard_when_decoded:.1f} of {preview_seconds:.1f} s heard when decoded, {file_frames} frames for {expected_frames}",
+)
+print(f"    speed changes (s, speed, decoder): {changes}; decoder {decoder_speed:.1f}x over the decode")
+replay = gui.SpeedUp()
+position = 0
+replayed = bytearray()
+for size, speed in conversions:
+    replayed += replay.convert(preview_audio[position:position + size], speed)
+    position += size
+check(
+    finished and bool(outputs) and window._played_bytes == position == len(preview_audio)
+    and bytes(outputs[0].data) == bytes(replayed) and not list(out.glob("hifi_preview_*")) and not messages,
+    "Preview real-time plays every sample at the speeds it chose",
+    f"{window._played_bytes} of {len(preview_audio)} bytes taken, {len(outputs[0].data) if outputs else 0} played "
+    f"for {len(replayed)}, {messages}",
 )
 window.close()
-gui.PREVIEW_AHEAD_SECONDS = ahead
 
 # Preview with decode: the file is decoded at full speed while all of the
 # audio plays behind it.
