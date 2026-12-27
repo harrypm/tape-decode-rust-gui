@@ -153,6 +153,8 @@ PREVIEW_REFILL_SECONDS = 5.0
 POLL_MILLISECONDS = 20
 # Longest wait for the audio device to play out what a preview ended with.
 PREVIEW_TAIL_SECONDS = 2.0
+# Pixels between the last section and the transport buttons.
+TRANSPORT_GAP = 8
 # How long a decode told to stop may take to finish its files.
 STOP_GRACE_SECONDS = 20.0
 
@@ -1229,7 +1231,10 @@ class HifiDecodeWindow(QMainWindow):
                 section.toggled.connect(lambda: self.resize_window("v"))
         if embedded:
             sections_layout.addStretch(1)
+        # The transport row stands clear of the section above it.
+        self.main_layout.addSpacing(TRANSPORT_GAP)
         self.main_layout.addLayout(self._build_transport_controls())
+        self.main_layout.addSpacing(2)
         self.status_label = QLabel("")
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)

@@ -5,8 +5,8 @@ Opens the window off-screen and checks that
 - its format standards are the decoder's (`CompanderParams::standard` and
   `FmAudioSystem::deviations` in the Rust source);
 - no control is cut off, in any format, with the sections folded and open;
-- the play, pause and stop marks are of one size, and a notice has buttons
-  of full size;
+- the play, pause and stop marks are of one size, their row stands clear of
+  the section above, and a notice has buttons of full size;
 - the commands it builds from its controls are the expected ones;
 - a capture's sample format is found by itself;
 - a preview's audio waits in order, and playing waits for audio at the start
@@ -156,6 +156,17 @@ marks_ok = (
     and window.play_button.height() // 2 <= window.play_button.iconSize().height() <= window.play_button.height() - 6
 )
 check(marks_ok, "play, pause and stop marks are of one size", f"{mark_sizes} in {window.play_button.height()} px")
+for section in window._sections:
+    section.set_collapsed(False)
+pump(0.3)
+last_section = window._sections[-1]
+row_gap = window.play_button.mapTo(window, window.play_button.rect().topLeft()).y() - (
+    last_section.mapTo(window, last_section.rect().bottomLeft()).y() + 1
+)
+for section in window._sections:
+    section.set_collapsed(section.default_collapsed)
+pump(0.3)
+check(row_gap >= gui.TRANSPORT_GAP, "the transport row stands clear of the last section", f"{row_gap} px")
 
 long_name = "Tape_test_PAL_SP_quick_2026.04.23_14.51.09_hifi_rf_8-bit_10msps_HiFi_Decoded.flac"
 box = window._overwrite_box([str(Path("/captures/of a tape") / long_name)])
