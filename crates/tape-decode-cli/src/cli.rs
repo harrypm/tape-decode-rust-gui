@@ -590,7 +590,7 @@ fn run_decode(mut cli: DecodeArgs) -> Result<()> {
             .open(&cli.infile)
             .with_context(|| format!("failed to open input {}", cli.infile.display()))?
     };
-    let mut reader = DecodeReader::new(open_source(input_file, cli.input_format.into())?);
+    let mut reader = DecodeReader::new(open_source(input_file, cli.input_format.into(), cli.mt_threads)?);
     let start_offset = cli.offset.unwrap_or(0);
     // The SECAM servo calibration decodes a bounded stretch first to converge
     // the carrier servo, then seeds the real decode with its trim so it applies

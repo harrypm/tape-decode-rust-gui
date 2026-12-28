@@ -183,8 +183,8 @@ pub trait SampleSource: Send {
 /// Open `input` as a sample source in the given `format`. The path `-` selects
 /// standard input, read forward-only (no real seek); anything else is a regular,
 /// seekable file. Raw formats stream bytes directly; `Flac` is decoded by
-/// [`crate::flac`].
-pub fn open_source(file: File, format: SampleFormat) -> Result<Box<dyn SampleSource>> {
+/// [`crate::flac`], on `threads` threads of its own (0: on the reading thread).
+pub fn open_source(file: File, format: SampleFormat, threads: usize) -> Result<Box<dyn SampleSource>> {
     let source: Box<dyn MediaSource> = Box::new(file);
     match format {
         SampleFormat::U8 => raw::<U8Sample>(source),
@@ -192,7 +192,7 @@ pub fn open_source(file: File, format: SampleFormat) -> Result<Box<dyn SampleSou
         SampleFormat::S16LE => raw::<S16Sample>(source),
         SampleFormat::U16LE => raw::<U16Sample>(source),
         SampleFormat::F32LE => raw::<F32Sample>(source),
-        SampleFormat::Flac => crate::flac::open(source),
+        SampleFormat::Flac => crate::flac::open(source, threads),
     }
 }
 

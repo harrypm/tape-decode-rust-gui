@@ -611,12 +611,14 @@ mod tests {
         assert_eq!(crc16(b"123456789"), 0xfee8);
     }
 
-    /// Tone, noise, silence and full scale survive the encoder bit for bit.
+    /// Tone, noise, silence and full scale survive the encoder bit for bit,
+    /// read on the reading thread and on threads of their own, from the start
+    /// and after seeks forward and back.
     #[test]
     fn flac_decodes_to_the_samples_written() {
         let path = temp_path("roundtrip.flac");
         let mut state = 0x1234_5678_9abc_def1u64;
-        let samples: Vec<f32> = (0..20_000)
+        let samples: Vec<f32> = (0..600_000)
             .map(|i| match i {
                 0..=5_999 => (0.6 * (i as f64 * 0.05).sin()) as f32,
                 6_000..=6_999 => 0.0,
@@ -635,14 +637,33 @@ mod tests {
         }
         writer.finish().unwrap();
 
-        let mut source = open_source(File::open(&path).unwrap(), SampleFormat::Flac).unwrap();
-        let mut decoded = vec![0.0f32; samples.len() + 10];
-        let count = source.read(&mut decoded).unwrap();
-        std::fs::remove_file(&path).unwrap();
-        assert_eq!(count, samples.len());
-        for (index, (&got, &sent)) in decoded.iter().zip(&samples).enumerate() {
-            assert_eq!(got, quantize(sent, 8_388_607.0) as f32 / 8_388_608.0, "sample {index}");
+        let expected: Vec<f32> = samples
+            .iter()
+            .map(|&sent| quantize(sent, 8_388_607.0) as f32 / 8_388_608.0)
+            .collect();
+        let check = |decoded: &[f32], first: usize, threads: usize| {
+            assert_eq!(decoded.len(), expected.len() - first, "{threads} threads, from {first}");
+            if let Some(index) = decoded.iter().zip(&expected[first..]).position(|(got, sent)| got != sent) {
+                panic!("{threads} threads, from {first}: sample {} differs", first + index);
+            }
+        };
+        for threads in [0, 3] {
+            let mut source = open_source(File::open(&path).unwrap(), SampleFormat::Flac, threads).unwrap();
+            let mut decoded = vec![0.0f32; samples.len() + 10];
+            let count = source.read(&mut decoded).unwrap();
+            check(&decoded[..count], 0, threads);
+            // A seek forward with batches in flight, then back to the start.
+            source.read(&mut decoded[..100_000]).unwrap();
+            source.seek_samples(0).unwrap();
+            source.read(&mut decoded[..100_000]).unwrap();
+            source.seek_samples(123_457).unwrap();
+            let count = source.read(&mut decoded).unwrap();
+            check(&decoded[..count], 123_457, threads);
+            source.seek_samples(0).unwrap();
+            let count = source.read(&mut decoded).unwrap();
+            check(&decoded[..count], 0, threads);
         }
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

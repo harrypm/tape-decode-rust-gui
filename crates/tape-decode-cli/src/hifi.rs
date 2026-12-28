@@ -453,7 +453,7 @@ pub fn run(mut args: HifiDecodeArgs) -> Result<()> {
     } else {
         File::open(&args.infile).with_context(|| format!("failed to open input {}", args.infile.display()))?
     };
-    let mut reader = DecodeReader::new(open_source(input_file, args.input_format.into())?);
+    let mut reader = DecodeReader::new(open_source(input_file, args.input_format.into(), threads)?);
 
     let stop = Arc::new(AtomicBool::new(false));
     if args.stop_on_stdin_close {
