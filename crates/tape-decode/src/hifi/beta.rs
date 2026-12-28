@@ -38,6 +38,11 @@ const BAND_RELEASE: f64 = 35.0;
 /// Attack and release of the gains, in ticks.
 const GAIN_ATTACK: f64 = 3.0;
 const GAIN_RELEASE: f64 = 50.0;
+/// Magnitude below which a filter state or a detector level is set to zero,
+/// once a tick: inaudible by hundreds of decibels, and far enough above the
+/// subnormal numbers, which processors compute slowly, that silence cannot
+/// decay into them within a tick, nor can the squares the detectors take.
+const FLUSH: f64 = 1e-100;
 
 /// A second-order section, `[b0, b1, b2, a1, a2]`, with its state.
 #[derive(Clone, Copy)]
@@ -57,6 +62,14 @@ impl Section {
         self.state[0] = b1 * input - a1 * output + self.state[1];
         self.state[1] = b2 * input - a2 * output;
         output
+    }
+
+    fn flush(&mut self) {
+        for state in &mut self.state {
+            if state.abs() < FLUSH {
+                *state = 0.0;
+            }
+        }
     }
 
     /// A low-pass with its corner at `hz` and the given quality.
@@ -122,6 +135,17 @@ impl Channel {
             upper: Section::new([0.7158873405487501, -0.7984346476182613, 0.286893473882612, -1.2667540248817235, 0.47110019169482453]),
             top_split: Section::new([0.4341737512063021, 0.4341737512063021, 0.0, -0.13165249758739583, 0.0]),
         }
+    }
+
+    fn sections_mut(&mut self) -> impl Iterator<Item = &mut Section> {
+        self.band_edge
+            .iter_mut()
+            .chain([&mut self.equaliser])
+            .chain(&mut self.line_notch)
+            .chain(&mut self.high_band)
+            .chain(&mut self.fallback_band)
+            .chain(&mut self.top_band)
+            .chain([&mut self.shelf_split, &mut self.upper, &mut self.top_split])
     }
 }
 
@@ -194,28 +218,44 @@ impl BetaPlayback {
 
     /// Process the next block of both channels in place.
     pub(crate) fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        for (left, right) in left.iter_mut().zip(right.iter_mut()) {
-            let mut frame = [f64::from(*left), f64::from(*right)];
-            if self.equalise {
-                for (sample, channel) in frame.iter_mut().zip(&mut self.channels) {
-                    for section in &mut channel.band_edge {
-                        *sample = section.step(*sample);
-                    }
-                    *sample = channel.equaliser.step(*sample);
-                    for section in &mut channel.line_notch {
-                        *sample = section.step(*sample);
+        let tick = TICK as usize;
+        for (left, right) in left.chunks_mut(tick).zip(right.chunks_mut(tick)) {
+            for (left, right) in left.iter_mut().zip(right.iter_mut()) {
+                let mut frame = [f64::from(*left), f64::from(*right)];
+                if self.equalise {
+                    for (sample, channel) in frame.iter_mut().zip(&mut self.channels) {
+                        for section in &mut channel.band_edge {
+                            *sample = section.step(*sample);
+                        }
+                        *sample = channel.equaliser.step(*sample);
+                        for section in &mut channel.line_notch {
+                            *sample = section.step(*sample);
+                        }
                     }
                 }
-            }
-            if self.expand {
-                self.expand(&mut frame);
-            } else if self.equalise {
-                for (sample, channel) in frame.iter_mut().zip(&mut self.channels) {
-                    *sample = channel.upper.step(*sample);
+                if self.expand {
+                    self.expand(&mut frame);
+                } else if self.equalise {
+                    for (sample, channel) in frame.iter_mut().zip(&mut self.channels) {
+                        *sample = channel.upper.step(*sample);
+                    }
                 }
+                *left = frame[0] as f32;
+                *right = frame[1] as f32;
             }
-            *left = frame[0] as f32;
-            *right = frame[1] as f32;
+            self.flush();
+        }
+    }
+
+    /// Set the states and levels below [`FLUSH`] to zero.
+    fn flush(&mut self) {
+        for section in self.channels.iter_mut().flat_map(Channel::sections_mut) {
+            section.flush();
+        }
+        for (level, _) in [&mut self.wide, &mut self.high, &mut self.fallback, &mut self.top] {
+            if *level < FLUSH {
+                *level = 0.0;
+            }
         }
     }
 
