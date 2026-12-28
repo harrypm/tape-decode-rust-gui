@@ -5,7 +5,7 @@
 //! them, the calling thread puts the audio back in order and finishes it,
 //! and a last thread post-processes and writes it.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::PathBuf;
@@ -735,8 +735,9 @@ fn demodulate_stream(
     stop: &AtomicBool,
     mut sink: impl FnMut(Demodulated) -> Result<()>,
 ) -> Result<Option<u64>> {
-    // The reader stays a block ahead of the demodulators and no further: a
-    // block of RF is tens of megabytes. Its buffers come back for reuse.
+    // The reader holds the span it cuts and the one before, and one more
+    // waits for a demodulator, no further: a block of RF is tens of
+    // megabytes. Its buffers come back for reuse.
     let (job_tx, job_rx) = sync_channel::<Job>(1);
     let job_rx = Arc::new(Mutex::new(job_rx));
     let (spare_tx, spare_rx) = channel::<Vec<f32>>();
@@ -780,8 +781,11 @@ fn demodulate_stream(
 
 /// Cut the input into the overlapping spans the demodulators read, mirroring
 /// it about its start and its end, in buffers from `spare` where one has come
-/// back. The input read when `stop` is set is taken as the whole stream.
-/// Returns the RF samples in the stream when its end was reached.
+/// back. Each span goes out once the next is cut from the input it holds:
+/// the part the spans share, and the input the mirror about the stream's end
+/// reaches back to when the last block is short. The input read when `stop`
+/// is set is taken as the whole stream. Returns the RF samples in the stream
+/// when its end was reached.
 fn read_blocks(
     reader: &mut DecodeReader,
     spec: &HifiSpec,
@@ -791,70 +795,79 @@ fn read_blocks(
     spare: Receiver<Vec<f32>>,
 ) -> Result<Option<u64>> {
     let block_samples = spec.block_samples() as u64;
-    // Input from absolute sample `base` on; `total` is its length once known.
-    let mut history: VecDeque<f32> = VecDeque::new();
-    let mut base = 0i64;
+    // Input samples read; `total` is the stream's length once known.
+    let mut read = 0i64;
     let mut total: Option<i64> = None;
-    for block in 0.. {
+    // The span before, with the absolute sample it starts at.
+    let mut previous: Option<(i64, Job)> = None;
+    let mut block = 0u64;
+    let length = loop {
         if max_blocks.is_some_and(|limit| block >= limit) {
-            return Ok(None);
+            break None;
         }
         let (start, end) = spec.rf_span(block);
-        let have = base + history.len() as i64;
+        let have = read;
         if total.is_none() && stop.load(Ordering::Relaxed) {
             total = Some(have);
         }
-        let mut rf = spare.try_recv().unwrap_or_default();
-        rf.resize((end - start) as usize, 0.0);
+        let len = (end - start) as usize;
+        let mut rf = spare.try_recv().unwrap_or_else(|_| vec![0.0; len]);
+        rf.resize(len, 0.0);
         // Input not read yet goes straight to its place in the span.
         if total.is_none() && end > have {
             assert!(start <= have, "each span starts inside the one before");
             let slot = &mut rf[(have - start) as usize..];
             let got = reader.read(slot)?;
-            history.extend(&slot[..got]);
+            read += got as i64;
             if got < slot.len() {
-                total = Some(have + got as i64);
+                total = Some(read);
             }
         }
         let samples = match total {
             Some(total) => {
                 let all = spec.intermediate_samples(total as u64);
                 if block * block_samples >= all {
-                    break;
+                    break Some(total as u64);
                 }
                 (all - block * block_samples).min(block_samples) as usize
             }
             None => block_samples as usize,
         };
 
-        let limit = base + history.len() as i64;
-        // The input read for the blocks before.
-        let (from, to) = (start.max(base), have.min(end));
+        // The input read for the spans before, from the one before. The
+        // input from `floor` up to the end of what is read is at hand.
+        let floor = previous.as_ref().map_or(0, |(before, _)| (*before).max(0));
+        let (from, to) = (start.max(0), have.min(end));
         if from < to {
-            let earlier = history.range((from - base) as usize..(to - base) as usize);
-            for (slot, &value) in rf[(from - start) as usize..(to - start) as usize].iter_mut().zip(earlier) {
-                *slot = value;
-            }
+            let (before, earlier) = previous.as_ref().expect("the spans before hold the input read");
+            rf[(from - start) as usize..(to - start) as usize]
+                .copy_from_slice(&earlier.rf[(from - before) as usize..(to - before) as usize]);
         }
         // The mirror images about the start and the end of the stream.
-        let at = |index: i64| {
-            let mirrored = if index < 0 { -1 - index } else if index >= limit { 2 * limit - 1 - index } else { index };
-            history[(mirrored.clamp(base, limit - 1) - base) as usize]
-        };
+        let limit = read;
         for index in (start..end.min(0)).chain(limit.max(start)..end) {
-            rf[(index - start) as usize] = at(index);
+            let mirrored = if index < 0 { -1 - index } else if index >= limit { 2 * limit - 1 - index } else { index };
+            let source = mirrored.clamp(floor, limit - 1);
+            rf[(index - start) as usize] = if source >= start {
+                rf[(source - start) as usize]
+            } else {
+                let (before, earlier) = previous.as_ref().expect("the mirror reaches back into the span before");
+                earlier.rf[(source - before) as usize]
+            };
         }
-        if jobs.send(Job { block, rf, samples }).is_err() {
+        if let Some((_, job)) = previous.replace((start, Job { block, rf, samples })) {
+            if jobs.send(job).is_err() {
+                return Ok(None);
+            }
+        }
+        block += 1;
+    };
+    if let Some((_, job)) = previous {
+        if jobs.send(job).is_err() {
             return Ok(None);
         }
-
-        // The mirror about the stream's end reaches back into the previous
-        // block when the last one is short, so one block of history stays.
-        let keep = start.clamp(base, limit);
-        history.drain(..(keep - base) as usize);
-        base = keep;
     }
-    Ok(total.map(|total| total as u64))
+    Ok(length)
 }
 
 /// Take the finished blocks, which come numbered in any order, in stream
