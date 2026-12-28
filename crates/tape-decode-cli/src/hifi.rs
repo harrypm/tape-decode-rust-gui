@@ -1,9 +1,10 @@
 //! The `hifi-decode` subcommand: FM audio (VHS HiFi, Video8 AFM, Betamax
 //! HiFi) from an RF capture to an audio file.
 //!
-//! One thread reads the capture in overlapping blocks, a pool demodulates
-//! them, the calling thread puts the audio back in order and finishes it,
-//! and a last thread post-processes and writes it.
+//! One thread reads the capture in overlapping blocks and a pool demodulates
+//! them. The calling thread puts them back in order and cuts the audio into
+//! jobs for a pool that finishes them; a writer thread post-processes the
+//! finished audio in order, and a thread for each output file writes it.
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -37,6 +38,8 @@ const OFFSET_MARGINAL_HZ: f64 = 9_000.0;
 const OFFSET_BAD_HZ: f64 = 10_000.0;
 /// Headroom `--normalize` leaves below full scale.
 const NORMALIZE_HEADROOM: f32 = 0.000_976_562_5;
+/// Blocks of audio an output file's thread may fall behind the writer by.
+const SINK_BLOCKS: usize = 4;
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum CliAudioMode {
@@ -871,47 +874,72 @@ fn read_blocks(
 }
 
 /// Take the finished blocks, which come numbered in any order, in stream
-/// order: add them to `tally`, post-process them and write them to `sinks`,
-/// each taking the channels listed for it. Returns the sinks, the peak level
-/// of each channel, the frames written and the tally.
+/// order: add them to `tally`, post-process them and hand them to a thread
+/// for each of `sinks`, which writes the channels listed for it. Returns the
+/// sinks, the peak level of each channel, the frames written and the tally.
 fn write_blocks<'a>(
     blocks: Receiver<(u64, Finished)>,
     mut post: PostProcessor,
     mut tally: Tally<'a>,
-    mut sinks: Vec<Sink>,
+    sinks: Vec<Sink>,
     channel_lists: &[Vec<usize>],
 ) -> Result<(Vec<Sink>, [f32; 2], u64, Tally<'a>)> {
-    let mut peaks = [0.0f32; 2];
-    let mut frames = 0u64;
-    let mut interleaved = Vec::new();
-    let mut waiting = BTreeMap::new();
-    let mut next = 0u64;
-    for (index, block) in blocks {
-        waiting.insert(index, block);
-        while let Some(block) = waiting.remove(&next) {
-            next += 1;
-            tally.add(&block);
-            let [mut left, mut right] = block.audio;
-            let block_peaks = post.process(&mut left, &mut right);
-            peaks = [peaks[0].max(block_peaks[0]), peaks[1].max(block_peaks[1])];
-            frames += left.len() as u64;
-            let audio = [&left, &right];
-            for (sink, channels) in sinks.iter_mut().zip(channel_lists) {
-                interleaved.clear();
-                for frame in 0..left.len() {
-                    interleaved.extend(channels.iter().map(|&channel| audio[channel][frame]));
-                }
-                match sink {
-                    Sink::Audio(writer) => writer.write(&interleaved)?,
-                    Sink::Pending(file) => {
-                        let bytes: Vec<u8> = interleaved.iter().flat_map(|sample| sample.to_le_bytes()).collect();
-                        file.write_all(&bytes).context("failed to write the temporary audio file")?;
-                    }
+    std::thread::scope(|scope| {
+        let (outputs, writers): (Vec<_>, Vec<_>) = sinks
+            .into_iter()
+            .zip(channel_lists)
+            .map(|(sink, channels)| {
+                let (audio_tx, audio_rx) = sync_channel::<Arc<[Vec<f32>; 2]>>(SINK_BLOCKS);
+                (audio_tx, scope.spawn(move || write_sink(sink, channels, audio_rx)))
+            })
+            .unzip();
+        let mut peaks = [0.0f32; 2];
+        let mut frames = 0u64;
+        let mut waiting = BTreeMap::new();
+        let mut next = 0u64;
+        'stream: for (index, block) in blocks {
+            waiting.insert(index, block);
+            while let Some(block) = waiting.remove(&next) {
+                next += 1;
+                tally.add(&block);
+                let [mut left, mut right] = block.audio;
+                let block_peaks = post.process(&mut left, &mut right);
+                peaks = [peaks[0].max(block_peaks[0]), peaks[1].max(block_peaks[1])];
+                frames += left.len() as u64;
+                let audio = Arc::new([left, right]);
+                // A sink stops only on an error, which its thread returns.
+                if outputs.iter().any(|output| output.send(Arc::clone(&audio)).is_err()) {
+                    break 'stream;
                 }
             }
         }
+        drop(outputs);
+        let sinks = writers
+            .into_iter()
+            .map(|writer| writer.join().expect("an audio sink does not panic"))
+            .collect::<Result<Vec<_>>>()?;
+        Ok((sinks, peaks, frames, tally))
+    })
+}
+
+/// Write the blocks `audio` brings to `sink`, with the channels `channels`
+/// lists interleaved. Returns the sink.
+fn write_sink(mut sink: Sink, channels: &[usize], audio: Receiver<Arc<[Vec<f32>; 2]>>) -> Result<Sink> {
+    let mut interleaved = Vec::new();
+    for block in audio {
+        interleaved.clear();
+        for frame in 0..block[0].len() {
+            interleaved.extend(channels.iter().map(|&channel| block[channel][frame]));
+        }
+        match &mut sink {
+            Sink::Audio(writer) => writer.write(&interleaved)?,
+            Sink::Pending(file) => {
+                let bytes: Vec<u8> = interleaved.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+                file.write_all(&bytes).context("failed to write the temporary audio file")?;
+            }
+        }
     }
-    Ok((sinks, peaks, frames, tally))
+    Ok(sink)
 }
 
 /// Write the audio waiting in `target`'s temporary file to `file`, its final
