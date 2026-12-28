@@ -446,11 +446,14 @@ fn sosfiltfilt_order1_scan_f32(section: &Sos<f32>, input_array: &[f32]) -> Vec<f
 }
 
 /// A cascade of `SECTIONS` reduced biquads run as a wavefront over `VECTORS`
-/// 8-lane vectors: lane `k` holds section `k`, which at step `s` filters
-/// sample `s - k`. One step advances every section by one sample, each lane
-/// taking its input from its neighbour's previous output. Every lane computes
-/// exactly `reduced_step`, so the outputs equal the scalar cascade's bit for
-/// bit. Lanes past the last section have zero coefficients and stay zero.
+/// 8-lane vectors. Section `k`, in lane `k / VECTORS` of vector
+/// `k % VECTORS`, filters sample `s - k` at step `s`: one step advances every
+/// section by one sample, each taking its input from the previous output of
+/// the section before it. That is the same lane of the vector before, and
+/// for the first vector the last one moved up a lane, the only shuffle of a
+/// step. Every lane computes exactly `reduced_step`, so the outputs equal the
+/// scalar cascade's bit for bit. Lanes past the last section have zero
+/// coefficients and stay zero.
 #[cfg(nightly_portable_simd)]
 struct Wavefront<const SECTIONS: usize, const VECTORS: usize> {
     b0: [std::simd::f32x8; VECTORS],
@@ -476,13 +479,13 @@ impl<const SECTIONS: usize, const VECTORS: usize> Wavefront<SECTIONS, VECTORS> {
         for step in 0..SECTIONS - 1 {
             let sample = samples.next().expect("the cascade is filled from the padding");
             for k in (0..=step).rev() {
-                let input = if k == 0 { sample } else { out[(k - 1) / 8][(k - 1) % 8] };
-                out[k / 8][k % 8] = reduced_step(&mut sections[k], input);
+                let input = if k == 0 { sample } else { out[(k - 1) % VECTORS][(k - 1) / VECTORS] };
+                out[k % VECTORS][k / VECTORS] = reduced_step(&mut sections[k], input);
             }
         }
         let lanes = |value: fn(&ReducedBiquad) -> f32| -> [f32x8; VECTORS] {
             core::array::from_fn(|v| {
-                f32x8::from_array(core::array::from_fn(|lane| sections.get(8 * v + lane).map_or(0.0, value)))
+                f32x8::from_array(core::array::from_fn(|lane| sections.get(VECTORS * lane + v).map_or(0.0, value)))
             })
         };
         Wavefront {
@@ -503,21 +506,20 @@ impl<const SECTIONS: usize, const VECTORS: usize> Wavefront<SECTIONS, VECTORS> {
     fn step(&mut self, sample: f32) -> f32 {
         use std::simd::prelude::*;
         use std::simd::StdFloat;
-        let x: [f32x8; VECTORS] = core::array::from_fn(|v| {
-            if v == 0 {
-                simd_swizzle!(f32x8::splat(sample), self.out[0], [0, 8, 9, 10, 11, 12, 13, 14])
-            } else {
-                simd_swizzle!(self.out[v - 1], self.out[v], [7, 8, 9, 10, 11, 12, 13, 14])
-            }
-        });
-        for v in 0..VECTORS {
+        let first = simd_swizzle!(f32x8::splat(sample), self.out[VECTORS - 1], [0, 8, 9, 10, 11, 12, 13, 14]);
+        // From the last vector to the first, each output is replaced once
+        // the vector after it has read it, so nothing is held twice.
+        for v in (0..VECTORS).rev() {
+            let x = if v == 0 { first } else { self.out[v - 1] };
             let zi0 = self.zi0[v];
-            self.out[v] = self.b0[v].mul_add(x[v], zi0);
-            let feed = self.bff1[v].mul_add(x[v], self.zi1[v]);
+            self.out[v] = self.b0[v].mul_add(x, zi0);
+            let feed = self.bff1[v].mul_add(x, self.zi1[v]);
+            self.zi1[v] = self.neg_a2[v].mul_add(zi0, self.bff2[v] * x);
             self.zi0[v] = self.neg_a1[v].mul_add(zi0, feed);
-            self.zi1[v] = self.neg_a2[v].mul_add(zi0, self.bff2[v] * x[v]);
         }
-        self.out[(SECTIONS - 1) / 8][(SECTIONS - 1) % 8]
+        // Read by value: a reference into the vector would keep the outputs
+        // in memory from step to step.
+        self.out[(SECTIONS - 1) % VECTORS].to_array()[(SECTIONS - 1) / VECTORS]
     }
 }
 
