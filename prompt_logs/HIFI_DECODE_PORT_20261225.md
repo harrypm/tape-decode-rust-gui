@@ -698,3 +698,58 @@ commit; no conflicts. On the merged tree, Decode PC:
 Not verified: the fixes and the previews by eye and ear on the EXE; a video
 decode compared before and after the merge (the merge changes no file of
 the video decode that master changed).
+
+## Sixth round: the Preview button, Preview real-time at the decoder's speed (2026-12-27/28)
+
+Reported on the EXE of a03af4a with the user's capture
+`Tomas_test_PAL_SP_quick_2026.04.23_14.51.09_hifi_rf_8-bit_10msps.flac`:
+"No sound output on preview modes", then "Nothing on any modes just decodes
+to the end and nothing".
+
+### Cause: ▶ was pressed, not Preview
+
+- The bundle holds `plugins\multimedia` (ffmpeg, windows) and the FFmpeg
+  DLLs. The window run from source on a copy of the bundle (its PyQt6, Qt
+  and decoder, `sys.frozen` set), Preview real-time of the user's capture:
+  the VB-Main endpoint meter read 0.3 to 0.46 for 12 s, and the user heard
+  it.
+- The EXE's audio session (IAudioSessionManager2) on VB-Main: volume 1, not
+  muted, seven blips of about 0.5 s (the notice boxes' sounds). The decoder
+  it started had `--audio-rate 48000`: a Play. A preview decodes at 44100.
+- With the Preview button: sustained audio in the EXE's session (308 of 318
+  samples at a peak of 0.05 or more). The user: "it works". Preview Mode
+  applies to the Preview button only, as in vhs-decode; the README now says
+  that ▶ decodes without playing.
+
+### Preview real-time at the decoder's speed (e3a3686)
+
+Asked for: "real-time should playback at a linear 1-10x speed rounded to
+the nearest clean speed up % based off the speed of the decoder". Answers:
+the pitch rises with the speed; steps 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 8,
+10x; follow the decoder, rounded down; Preview real-time only.
+
+- The decoder runs at full speed; the audio waits in a temporary file
+  beside the output file. `SpeedUp` plays a speed p/q by putting out q
+  frames for every p, each the mean of the frames it stands for.
+- The decoder's speed is measured from the arrivals of its audio over
+  10 s. A first version measured over 4 s up to the current time: with one
+  decoder thread (0.8x) it flapped between 1x and 1.25x six times, the
+  decoder sending audio in bursts of seconds.
+- A faster step is taken once the decoder is 5 % faster and 3 s of playing
+  at it wait; a slower one as soon as the decoder is slower or less than
+  1 s of playing waits.
+
+Checks: `check_hifi_window.py --capture <Tape 22>` 30 OK, 0 FAIL on Linux
+(1 → 1.5 → 2 → 2.5x, decoder 2.8x, four threads) and on Windows (1 → 3 →
+4x, decoder 4.5x); every chunk replayed through a fresh `SpeedUp` at the
+recorded speeds equals what was played. `check_launcher_layout.py` all OK;
+SELFTEST OK.
+
+### Confirmed and pushed
+
+The user on the EXE of e3a3686: "All is good push". Restore point
+`restorepoints/RESTOREPOINT_HIFI_DECODE_MERGED_20261228.{md,zip}`; master
+pushed to GitHub (no workflow runs on a branch push).
+
+Not verified: the Decode HiFi tab started together with a real video
+decode in a terminal; Betamax HiFi decodes by ear.
