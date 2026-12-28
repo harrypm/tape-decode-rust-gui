@@ -335,6 +335,8 @@ impl<'a> Subframe<'a> {
 /// Streaming MD5 (RFC 1321), the signature FLAC keeps of the unencoded audio.
 struct Md5 {
     state: [u32; 4],
+    /// The round constants: the integer part of |sin(i + 1)| * 2^32.
+    constants: [u32; 64],
     buffer: Vec<u8>,
     length: u64,
 }
@@ -343,10 +345,15 @@ impl Md5 {
     const SHIFTS: [u32; 16] = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
 
     fn new() -> Self {
-        Md5 { state: [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476], buffer: Vec::with_capacity(64), length: 0 }
+        Md5 {
+            state: [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476],
+            constants: std::array::from_fn(|i| ((i as f64 + 1.0).sin().abs() * 4_294_967_296.0) as u32),
+            buffer: Vec::with_capacity(64),
+            length: 0,
+        }
     }
 
-    fn block(state: &mut [u32; 4], block: &[u8]) {
+    fn block(state: &mut [u32; 4], constants: &[u32; 64], block: &[u8]) {
         let mut words = [0u32; 16];
         for (word, bytes) in words.iter_mut().zip(block.chunks_exact(4)) {
             *word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
@@ -359,8 +366,7 @@ impl Md5 {
                 2 => (b ^ c ^ d, (3 * i + 5) % 16),
                 _ => (c ^ (b | !d), (7 * i) % 16),
             };
-            let constant = ((i as f64 + 1.0).sin().abs() * 4_294_967_296.0) as u32;
-            let sum = a.wrapping_add(mix).wrapping_add(constant).wrapping_add(words[index]);
+            let sum = a.wrapping_add(mix).wrapping_add(constants[i]).wrapping_add(words[index]);
             (a, d, c) = (d, c, b);
             b = b.wrapping_add(sum.rotate_left(Self::SHIFTS[i / 16 * 4 + i % 4]));
         }
@@ -378,12 +384,12 @@ impl Md5 {
             if self.buffer.len() < 64 {
                 return;
             }
-            Self::block(&mut self.state, &self.buffer);
+            Self::block(&mut self.state, &self.constants, &self.buffer);
             self.buffer.clear();
         }
         let mut blocks = bytes.chunks_exact(64);
         for block in &mut blocks {
-            Self::block(&mut self.state, block);
+            Self::block(&mut self.state, &self.constants, block);
         }
         self.buffer.extend_from_slice(blocks.remainder());
     }
@@ -397,7 +403,7 @@ impl Md5 {
         }
         tail.extend_from_slice(&bit_length.to_le_bytes());
         for block in tail.chunks_exact(64) {
-            Self::block(&mut self.state, block);
+            Self::block(&mut self.state, &self.constants, block);
         }
         let mut digest = [0u8; 16];
         for (bytes, value) in digest.chunks_exact_mut(4).zip(self.state) {
