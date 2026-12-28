@@ -4,9 +4,9 @@
 //! equivalent raw `s16` capture. File-backed input seeks via
 //! symphonia's binary search; stdin can only skip forward by decoding.
 //!
-//! Frames are read on the calling thread, which is cheap; decoding them is
-//! most of the work. Given threads, batches of frames decode on those, ahead of
-//! the reads, and return in stream order.
+//! Given threads, the frames are read on a thread of their own and decode in
+//! batches on those, ahead of the reads, returning in stream order; without,
+//! both happen on the calling thread.
 
 use std::collections::BTreeMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -30,13 +30,13 @@ use crate::reader::SampleSource;
 const BATCH_SAMPLES: u64 = 1 << 16;
 
 /// Decode `source` (a seekable file or a forward-only pipe) as a FLAC sample
-/// source, on `threads` threads of its own; 0 decodes on the reading thread.
+/// source, on `threads` threads of its own and one more reading its frames;
+/// 0 does both on the reading thread.
 pub fn open(source: Box<dyn MediaSource>, threads: usize) -> Result<Box<dyn SampleSource>> {
     Ok(Box::new(FlacSource::new(source, threads)?))
 }
 
 struct FlacSource {
-    frames: Frames,
     decoding: Decoding,
     /// Whether the source supports real seeking (a regular file); pipes can only
     /// skip forward by decoding.
@@ -49,7 +49,6 @@ struct FlacSource {
     /// Absolute index of the next sample `read` will return.
     position: u64,
 }
-
 /// The stream's frames, read in batches.
 struct Frames {
     reader: FlacReader<'static>,
@@ -132,17 +131,12 @@ impl FrameDecoder {
     }
 }
 
-/// Where the frames decode.
+/// Where the frames are read and decoded.
 enum Decoding {
-    /// On the reading thread.
-    Here(Box<FrameDecoder>),
-    /// On a pool's threads, up to `depth` batches ahead of the reads. `spare`
-    /// holds sample buffers read out, for the next batches.
-    Pool {
-        pool: Pool,
-        depth: u64,
-        spare: Vec<Vec<f32>>,
-    },
+    /// Both on the reading thread.
+    Here { frames: Frames, decoder: Box<FrameDecoder> },
+    /// The frames read on a thread of their own, decoded on a pool's threads.
+    Pool(Pool),
 }
 
 /// A batch of frames for a decoding thread, with a buffer for its samples.
@@ -152,20 +146,44 @@ struct Batch {
     samples: Vec<f32>,
 }
 
-/// Threads decoding batches of frames, each with a decoder of its own.
+/// What the reads take from the pool, numbered in stream order.
+enum Decoded {
+    Samples(Result<Vec<f32>>),
+    /// No frame follows: the stream ended, or reading it failed.
+    End(Option<anyhow::Error>),
+}
+
+/// The thread reading the frames, which hands them back when it stops.
+struct Framing {
+    thread: JoinHandle<(Frames, u64)>,
+    /// Sample buffers the reads are done with, each letting one more batch
+    /// out. Closing it stops the thread.
+    buffers: Sender<Vec<f32>>,
+}
+
+/// Frames read on a thread of their own and decoded on `workers`, each with
+/// a decoder of its own, up to `depth` batches ahead of the reads.
 struct Pool {
+    /// The frames, while no thread reads them.
+    frames: Option<Frames>,
+    framing: Option<Framing>,
     batches: Option<Sender<Batch>>,
-    decoded: Receiver<(u64, Result<Vec<f32>>)>,
+    decoded_tx: Sender<(u64, Decoded)>,
+    decoded: Receiver<(u64, Decoded)>,
     workers: Vec<JoinHandle<()>>,
-    /// Batches sent, and the index of the next one to hand out.
-    sent: u64,
+    depth: usize,
+    /// Number of the next item in stream order, and the items that came
+    /// before their turn.
     next: u64,
-    /// Decoded batches that came before their turn.
-    early: BTreeMap<u64, Result<Vec<f32>>>,
+    early: BTreeMap<u64, Decoded>,
+    /// Sample buffers while no thread reads the frames.
+    spare: Vec<Vec<f32>>,
+    /// The end was taken: nothing more comes until a seek.
+    ended: bool,
 }
 
 impl Pool {
-    fn new(decoders: Vec<FrameDecoder>) -> Result<Self> {
+    fn new(frames: Frames, decoders: Vec<FrameDecoder>, depth: usize) -> Result<Self> {
         let (batch_tx, batch_rx) = channel::<Batch>();
         let batch_rx = Arc::new(Mutex::new(batch_rx));
         let (decoded_tx, decoded_rx) = channel();
@@ -184,7 +202,7 @@ impl Pool {
                     };
                     samples.clear();
                     let result = decoder.decode(&frames, &mut samples).map(|()| samples);
-                    if decoded_tx.send((index, result)).is_err() {
+                    if decoded_tx.send((index, Decoded::Samples(result))).is_err() {
                         break;
                     }
                 })
@@ -192,59 +210,127 @@ impl Pool {
             workers.push(worker);
         }
         Ok(Self {
+            frames: Some(frames),
+            framing: None,
             batches: Some(batch_tx),
+            decoded_tx,
             decoded: decoded_rx,
             workers,
-            sent: 0,
+            depth,
             next: 0,
             early: BTreeMap::new(),
+            spare: Vec::new(),
+            ended: false,
         })
     }
 
-    fn in_flight(&self) -> u64 {
-        self.sent - self.next
+    /// The next item in stream order, starting the framing thread if none runs.
+    fn receive(&mut self) -> Result<Decoded> {
+        if self.framing.is_none() {
+            self.start()?;
+        }
+        Ok(self.take())
     }
 
-    /// Decode `frames` into `samples`, a buffer to reuse.
-    fn send(&mut self, frames: Vec<Packet>, samples: Vec<f32>) {
-        let batch = Batch { index: self.sent, frames, samples };
-        self.batches
-            .as_ref()
-            .expect("the queue is open while the pool exists")
-            .send(batch)
-            .expect("the decoding threads run while the pool exists");
-        self.sent += 1;
-    }
-
-    /// The samples of the next batch in stream order, which is in flight.
-    fn receive(&mut self) -> Result<Vec<f32>> {
-        assert!(self.in_flight() > 0, "a batch is in flight");
+    fn take(&mut self) -> Decoded {
         loop {
-            if let Some(result) = self.early.remove(&self.next) {
+            if let Some(item) = self.early.remove(&self.next) {
                 self.next += 1;
-                return result;
+                return item;
             }
-            let (index, result) = self.decoded.recv().expect("the decoding threads answer every batch");
-            self.early.insert(index, result);
+            let (index, item) = self.decoded.recv().expect("the pool's threads answer every batch");
+            self.early.insert(index, item);
         }
     }
 
-    /// Wait out the batches in flight, dropping them.
-    fn discard(&mut self) {
-        while self.in_flight() > 0 {
-            let _ = self.receive();
+    fn start(&mut self) -> Result<()> {
+        let frames = self.frames.take().expect("the frames are here while no thread reads them");
+        let (buffers, returned) = channel();
+        for _ in 0..self.depth {
+            buffers
+                .send(self.spare.pop().unwrap_or_default())
+                .expect("the framing thread's end is here");
         }
+        let batches = self.batches.clone().expect("the queue is open while the pool exists");
+        let decoded = self.decoded_tx.clone();
+        let first = self.next;
+        let thread = std::thread::Builder::new()
+            .name("flac-frames".into())
+            .spawn(move || read_frames(frames, first, returned, batches, decoded))
+            .context("failed to start the FLAC framing thread")?;
+        self.framing = Some(Framing { thread, buffers });
+        Ok(())
+    }
+
+    /// Hand a sample buffer the reads are done with back for another batch.
+    fn give_back(&mut self, buffer: Vec<f32>) {
+        let Some(framing) = &self.framing else {
+            self.spare.push(buffer);
+            return;
+        };
+        // A thread stopped at the end takes no more.
+        if let Err(unsent) = framing.buffers.send(buffer) {
+            self.spare.push(unsent.0);
+        }
+    }
+
+    /// Stop the framing thread, dropping the batches in flight, and return
+    /// the frames.
+    fn stop(&mut self) -> &mut Frames {
+        if let Some(Framing { thread, buffers }) = self.framing.take() {
+            drop(buffers);
+            let (frames, sent) = thread.join().expect("the FLAC framing thread does not panic");
+            while self.next < sent {
+                if let Decoded::Samples(Ok(buffer)) = self.take() {
+                    self.spare.push(buffer);
+                }
+            }
+            self.frames = Some(frames);
+        }
+        self.ended = false;
+        self.frames.as_mut().expect("the frames are here once no thread reads them")
     }
 }
 
 impl Drop for Pool {
     fn drop(&mut self) {
-        // Closing the queue ends the threads.
+        // Closing the buffers stops the framing thread, and closing the queue
+        // then ends the decoding threads.
+        if let Some(Framing { thread, buffers }) = self.framing.take() {
+            drop(buffers);
+            let _ = thread.join();
+        }
         self.batches = None;
         for worker in self.workers.drain(..) {
             let _ = worker.join();
         }
     }
+}
+
+/// Send batches of `frames` to the decoding threads, numbered from `first`,
+/// one for each buffer `buffers` brings, and the end after the last. Returns
+/// the frames and the number after the last item sent, once the end is sent
+/// or `buffers` closes.
+fn read_frames(
+    mut frames: Frames,
+    first: u64,
+    buffers: Receiver<Vec<f32>>,
+    batches: Sender<Batch>,
+    decoded: Sender<(u64, Decoded)>,
+) -> (Frames, u64) {
+    let mut index = first;
+    while let Ok(samples) = buffers.recv() {
+        let batch = frames.next_batch();
+        if batch.is_empty() {
+            let _ = decoded.send((index, Decoded::End(frames.failure.take())));
+            return (frames, index + 1);
+        }
+        if batches.send(Batch { index, frames: batch, samples }).is_err() {
+            break;
+        }
+        index += 1;
+    }
+    (frames, index)
 }
 
 impl FlacSource {
@@ -276,26 +362,25 @@ impl FlacSource {
             bail!("only mono FLAC input is supported, found {channels} channels");
         }
 
+        let frames = Frames {
+            reader,
+            track_id,
+            ended: false,
+            failure: None,
+        };
         let decoding = if threads == 0 {
-            Decoding::Here(Box::new(FrameDecoder::new(&params, bits)?))
+            Decoding::Here {
+                frames,
+                decoder: Box::new(FrameDecoder::new(&params, bits)?),
+            }
         } else {
             let decoders = (0..threads)
                 .map(|_| FrameDecoder::new(&params, bits))
                 .collect::<Result<Vec<_>>>()?;
-            Decoding::Pool {
-                pool: Pool::new(decoders)?,
-                depth: 2 * threads as u64,
-                spare: Vec::new(),
-            }
+            Decoding::Pool(Pool::new(frames, decoders, 2 * threads)?)
         };
 
         Ok(Self {
-            frames: Frames {
-                reader,
-                track_id,
-                ended: false,
-                failure: None,
-            },
             decoding,
             seekable,
             num_frames,
@@ -310,26 +395,28 @@ impl FlacSource {
     fn decode_next(&mut self) -> Result<bool> {
         loop {
             match &mut self.decoding {
-                Decoding::Here(decoder) => {
-                    let batch = self.frames.next_batch();
+                Decoding::Here { frames, decoder } => {
+                    let batch = frames.next_batch();
                     if batch.is_empty() {
-                        return self.frames.end_of_samples();
+                        return frames.end_of_samples();
                     }
                     self.pending.clear();
                     decoder.decode(&batch, &mut self.pending)?;
                 }
-                Decoding::Pool { pool, depth, spare } => {
-                    while !self.frames.ended && pool.in_flight() < *depth {
-                        let batch = self.frames.next_batch();
-                        if !batch.is_empty() {
-                            pool.send(batch, spare.pop().unwrap_or_default());
+                Decoding::Pool(pool) => {
+                    if pool.ended {
+                        return Ok(false);
+                    }
+                    match pool.receive()? {
+                        Decoded::Samples(samples) => {
+                            let samples = samples?;
+                            pool.give_back(std::mem::replace(&mut self.pending, samples));
+                        }
+                        Decoded::End(failure) => {
+                            pool.ended = true;
+                            return failure.map_or(Ok(false), Err);
                         }
                     }
-                    if pool.in_flight() == 0 {
-                        return self.frames.end_of_samples();
-                    }
-                    let samples = pool.receive()?;
-                    spare.push(std::mem::replace(&mut self.pending, samples));
                 }
             }
             self.pending_pos = 0;
@@ -338,7 +425,6 @@ impl FlacSource {
             }
         }
     }
-
     /// Ensure `pending` has unconsumed samples, decoding if needed. False at EOF.
     fn fill(&mut self) -> Result<bool> {
         if self.pending_pos < self.pending.len() {
@@ -386,16 +472,19 @@ impl SampleSource for FlacSource {
 
     fn seek_samples(&mut self, sample: u64) -> Result<()> {
         if self.seekable {
-            match &mut self.decoding {
-                Decoding::Here(decoder) => decoder.decoder.reset(),
-                Decoding::Pool { pool, .. } => pool.discard(),
-            }
+            let frames = match &mut self.decoding {
+                Decoding::Here { frames, decoder } => {
+                    decoder.decoder.reset();
+                    frames
+                }
+                Decoding::Pool(pool) => pool.stop(),
+            };
             self.pending.clear();
             self.pending_pos = 0;
-            self.frames.failure = None;
+            frames.failure = None;
             // A stream of stated length ends at or before a sample past it.
             if self.num_frames.is_some_and(|num_frames| sample >= num_frames) {
-                self.frames.ended = true;
+                frames.ended = true;
                 return Ok(());
             }
             // Jump to the packet containing `sample` via symphonia's binary
@@ -403,9 +492,9 @@ impl SampleSource for FlacSource {
             let ts = Timestamp::try_from(sample).context("seek offset too large")?;
             let seek = SeekTo::Timestamp {
                 ts,
-                track_id: self.frames.track_id,
+                track_id: frames.track_id,
             };
-            match self.frames.reader.seek(SeekMode::Coarse, seek) {
+            match frames.reader.seek(SeekMode::Coarse, seek) {
                 // The search lands past the sample only where the stream is
                 // damaged, with no way back to it.
                 Ok(seeked) if seeked.actual_ts > ts => bail!(
@@ -413,19 +502,19 @@ impl SampleSource for FlacSource {
                     seeked.actual_ts.get()
                 ),
                 Ok(seeked) => {
-                    self.frames.ended = false;
+                    frames.ended = false;
                     self.position = seeked.actual_ts.get() as u64;
                 }
                 // The stream ends before the sample, whether its header
                 // states a length past it or none: the input is at its end.
                 Err(Error::SeekError(SeekErrorKind::OutOfRange)) => {
-                    self.frames.ended = true;
+                    frames.ended = true;
                     return Ok(());
                 }
                 Err(Error::IoError(error))
                     if error.kind() == std::io::ErrorKind::UnexpectedEof =>
                 {
-                    self.frames.ended = true;
+                    frames.ended = true;
                     return Ok(());
                 }
                 Err(error) => return Err(error).context("FLAC seek failed"),
@@ -436,7 +525,6 @@ impl SampleSource for FlacSource {
         self.skip_to(sample)
     }
 }
-
 /// The RF capture rate in MHz a FLAC file's STREAMINFO states, if it has one.
 /// FLAC cannot store RF rates directly, so captures record kHz as Hz
 /// (40 MHz is written as 40000 Hz).
