@@ -30,6 +30,10 @@ pub(crate) fn sosfiltfilt_f32(sos: &[Sos<f32>], input_array: &[f32]) -> Vec<f32>
     if sos.len() == 1 && sos[0].b[2] == 0.0 && sos[0].a[2] == 0.0 {
         return sosfiltfilt_order1_scan_f32(&sos[0], input_array);
     }
+    #[cfg(nightly_portable_simd)]
+    if sos.len() == 22 {
+        return sosfiltfilt_wavefront::<22, 3>(sos, input_array);
+    }
     sosfiltfilt(sos, input_array)
 }
 
@@ -129,15 +133,16 @@ fn scale_reduced_state<const SECTIONS: usize>(
     }
 }
 
+/// The padding either side of the input of a zero-phase run, in samples, and
+/// the cascade seeded with its unit-step steady state, as reduced biquads.
 #[inline]
-fn sosfiltfilt_stack<const SECTIONS: usize>(sos: &[Sos<f32>], input_array: &[f32]) -> Vec<f32> {
+fn seeded_cascade<const SECTIONS: usize>(sos: &[Sos<f32>]) -> (usize, [ReducedBiquad; SECTIONS]) {
     debug_assert!(SECTIONS > 0);
     debug_assert!(SECTIONS <= SOSFILTFILT_STACK_MAX_SECTIONS);
     debug_assert_eq!(sos.len(), SECTIONS);
 
     let ntaps = sosfiltfilt_ntaps(sos);
     let edge = ntaps * 3;
-    assert!(input_array.len() > edge);
 
     // Seed the per-section steady-state initial conditions. The solve runs at
     // double precision internally (it is sensitive to coefficient rounding) and
@@ -153,8 +158,13 @@ fn sosfiltfilt_stack<const SECTIONS: usize>(sos: &[Sos<f32>], input_array: &[f32
     // single FMA (see `reduced_step`). This shortens the loop-carried chain
     // without adding work, which matters most for the low-section filters whose
     // chain the out-of-order engine cannot hide behind neighbouring sections.
-    let init_reduced: [ReducedBiquad; SECTIONS] =
-        core::array::from_fn(|i| ReducedBiquad::from_sos(&init_sections[i]));
+    (edge, core::array::from_fn(|i| ReducedBiquad::from_sos(&init_sections[i])))
+}
+
+#[inline]
+fn sosfiltfilt_stack<const SECTIONS: usize>(sos: &[Sos<f32>], input_array: &[f32]) -> Vec<f32> {
+    let (edge, init_reduced) = seeded_cascade::<SECTIONS>(sos);
+    assert!(input_array.len() > edge);
 
     let two = 2.0f32;
     let left_end = input_array[0];
@@ -435,6 +445,141 @@ fn sosfiltfilt_order1_scan_f32(section: &Sos<f32>, input_array: &[f32]) -> Vec<f
     filtered
 }
 
+/// A cascade of `SECTIONS` reduced biquads run as a wavefront over `VECTORS`
+/// 8-lane vectors: lane `k` holds section `k`, which at step `s` filters
+/// sample `s - k`. One step advances every section by one sample, each lane
+/// taking its input from its neighbour's previous output. Every lane computes
+/// exactly `reduced_step`, so the outputs equal the scalar cascade's bit for
+/// bit. Lanes past the last section have zero coefficients and stay zero.
+#[cfg(nightly_portable_simd)]
+struct Wavefront<const SECTIONS: usize, const VECTORS: usize> {
+    b0: [std::simd::f32x8; VECTORS],
+    neg_a1: [std::simd::f32x8; VECTORS],
+    neg_a2: [std::simd::f32x8; VECTORS],
+    bff1: [std::simd::f32x8; VECTORS],
+    bff2: [std::simd::f32x8; VECTORS],
+    zi0: [std::simd::f32x8; VECTORS],
+    zi1: [std::simd::f32x8; VECTORS],
+    /// Each section's output at the previous step.
+    out: [std::simd::f32x8; VECTORS],
+}
+
+#[cfg(nightly_portable_simd)]
+impl<const SECTIONS: usize, const VECTORS: usize> Wavefront<SECTIONS, VECTORS> {
+    /// Steps the samples into the cascade until they reach its last section,
+    /// on the scalar sections: `SECTIONS - 1` samples, the first of which
+    /// leaves the cascade at the next `step`.
+    fn start(mut sections: [ReducedBiquad; SECTIONS], mut samples: impl Iterator<Item = f32>) -> Self {
+        use std::simd::f32x8;
+        assert!(SECTIONS > 8 * (VECTORS - 1) && SECTIONS <= 8 * VECTORS);
+        let mut out = [[0.0f32; 8]; VECTORS];
+        for step in 0..SECTIONS - 1 {
+            let sample = samples.next().expect("the cascade is filled from the padding");
+            for k in (0..=step).rev() {
+                let input = if k == 0 { sample } else { out[(k - 1) / 8][(k - 1) % 8] };
+                out[k / 8][k % 8] = reduced_step(&mut sections[k], input);
+            }
+        }
+        let lanes = |value: fn(&ReducedBiquad) -> f32| -> [f32x8; VECTORS] {
+            core::array::from_fn(|v| {
+                f32x8::from_array(core::array::from_fn(|lane| sections.get(8 * v + lane).map_or(0.0, value)))
+            })
+        };
+        Wavefront {
+            b0: lanes(|s| s.b0),
+            neg_a1: lanes(|s| s.neg_a1),
+            neg_a2: lanes(|s| s.neg_a2),
+            bff1: lanes(|s| s.bff1),
+            bff2: lanes(|s| s.bff2),
+            zi0: lanes(|s| s.zi0),
+            zi1: lanes(|s| s.zi1),
+            out: out.map(f32x8::from_array),
+        }
+    }
+
+    /// Feeds `sample` to the first section and returns the last section's
+    /// output, for the sample fed `SECTIONS - 1` steps earlier.
+    #[inline(always)]
+    fn step(&mut self, sample: f32) -> f32 {
+        use std::simd::prelude::*;
+        use std::simd::StdFloat;
+        let x: [f32x8; VECTORS] = core::array::from_fn(|v| {
+            if v == 0 {
+                simd_swizzle!(f32x8::splat(sample), self.out[0], [0, 8, 9, 10, 11, 12, 13, 14])
+            } else {
+                simd_swizzle!(self.out[v - 1], self.out[v], [7, 8, 9, 10, 11, 12, 13, 14])
+            }
+        });
+        for v in 0..VECTORS {
+            let zi0 = self.zi0[v];
+            self.out[v] = self.b0[v].mul_add(x[v], zi0);
+            let feed = self.bff1[v].mul_add(x[v], self.zi1[v]);
+            self.zi0[v] = self.neg_a1[v].mul_add(zi0, feed);
+            self.zi1[v] = self.neg_a2[v].mul_add(zi0, self.bff2[v] * x[v]);
+        }
+        self.out[(SECTIONS - 1) / 8][(SECTIONS - 1) % 8]
+    }
+}
+
+/// `sosfiltfilt_stack`, with both passes run through a `Wavefront`. Each pass
+/// feeds `SECTIONS - 1` zeros after its last sample to bring that sample out
+/// of the cascade; the state they leave is never read.
+#[cfg(nightly_portable_simd)]
+fn sosfiltfilt_wavefront<const SECTIONS: usize, const VECTORS: usize>(
+    sos: &[Sos<f32>],
+    input_array: &[f32],
+) -> Vec<f32> {
+    let (edge, init_reduced) = seeded_cascade::<SECTIONS>(sos);
+    let n = input_array.len();
+    if n <= edge + SECTIONS {
+        return sosfiltfilt_stack::<SECTIONS>(sos, input_array);
+    }
+    debug_assert!(edge >= SECTIONS);
+    let lag = SECTIONS - 1;
+    let total = n + edge;
+    let left_end = input_array[0];
+    let right_end = input_array[n - 1];
+
+    let mut forward_sections = init_reduced;
+    scale_reduced_state(&mut forward_sections, 2.0 * left_end - input_array[edge]);
+    let mut samples = (1..=edge)
+        .rev()
+        .map(|index| 2.0 * left_end - input_array[index])
+        .chain(input_array.iter().copied())
+        .chain((1..=edge).map(|index| 2.0 * right_end - input_array[n - 1 - index]))
+        .chain(core::iter::repeat_n(0.0, lag));
+    let mut wave = Wavefront::<SECTIONS, VECTORS>::start(forward_sections, &mut samples);
+    // The left padding's outputs are not kept.
+    for _ in 0..edge {
+        wave.step(samples.next().expect("the left padding is longer than the lag"));
+    }
+    let mut filtered: Vec<f32> = Vec::with_capacity(total);
+    filtered.extend(samples.map(|sample| wave.step(sample)));
+    debug_assert_eq!(filtered.len(), total);
+
+    // Backward pass in place: the output for the sample read at index `i`
+    // arrives `lag` steps later, when the read has moved down to `i - lag`.
+    let mut backward_sections = init_reduced;
+    scale_reduced_state(&mut backward_sections, filtered[total - 1]);
+    let mut wave = Wavefront::<SECTIONS, VECTORS>::start(
+        backward_sections,
+        (0..lag).map(|step| filtered[total - 1 - step]),
+    );
+    // The right padding's outputs are not kept.
+    for step in lag..lag + edge {
+        wave.step(filtered[total - 1 - step]);
+    }
+    for index in (0..total - lag - edge).rev() {
+        filtered[index + lag] = wave.step(filtered[index]);
+    }
+    for index in (0..lag).rev() {
+        filtered[index] = wave.step(0.0);
+    }
+
+    filtered.truncate(n);
+    filtered
+}
+
 #[inline]
 fn sosfiltfilt_ntaps(sos: &[Sos<f32>]) -> usize {
     let mut bzeros = 0;
@@ -586,4 +731,65 @@ fn sosfilt_dynamic(sos: &[Sos<f32>], input: &[f32]) -> Vec<f32> {
 #[inline(always)]
 fn sum3(values: &[f32; 3]) -> f64 {
     values.iter().map(|&v| f64::from(v)).sum()
+}
+
+#[cfg(all(test, nightly_portable_simd))]
+mod tests {
+    use super::*;
+
+    /// `count` sections with conjugate poles at radius 0.9 to 0.999 and zeros
+    /// on the unit circle, each scaled to unit gain at its pole frequency.
+    fn cascade(count: usize) -> Vec<Sos<f32>> {
+        let magnitude = |c: [f64; 3], theta: f64| {
+            let re = c[0] + c[1] * theta.cos() + c[2] * (2.0 * theta).cos();
+            let im = c[1] * theta.sin() + c[2] * (2.0 * theta).sin();
+            re.hypot(im)
+        };
+        let sections: Vec<Sos<f64>> = (0..count)
+            .map(|k| {
+                let step = k as f64 / count as f64;
+                let (radius, pole) = (0.9 + 0.099 * step, 0.2 + 0.4 * step);
+                let zero: f64 = if k % 2 == 0 { 0.05 } else { 2.5 };
+                let a = [1.0, -2.0 * radius * pole.cos(), radius * radius];
+                let b = [1.0, -2.0 * zero.cos(), 1.0];
+                let gain = magnitude(a, pole) / magnitude(b, pole);
+                Sos::new(b.map(|v| v * gain), a)
+            })
+            .collect();
+        narrow_sos(&sections)
+    }
+
+    fn signal(len: usize) -> Vec<f32> {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        (0..len)
+            .map(|i| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                let noise = (state >> 40) as f32 / (1u64 << 23) as f32 - 1.0;
+                0.2 * noise + 0.5 * (0.3 * i as f32).sin()
+            })
+            .collect()
+    }
+
+    fn assert_matches_scalar<const SECTIONS: usize, const VECTORS: usize>() {
+        let sos = cascade(SECTIONS);
+        let edge = 3 * sosfiltfilt_ntaps(&sos);
+        for len in [edge + 1, edge + SECTIONS + 1, edge + SECTIONS + 2, 1_000, 65_537] {
+            let input = signal(len);
+            let wave = sosfiltfilt_wavefront::<SECTIONS, VECTORS>(&sos, &input);
+            let scalar = sosfiltfilt_stack::<SECTIONS>(&sos, &input);
+            assert_eq!(wave.len(), len);
+            let first = wave.iter().zip(&scalar).position(|(w, s)| w.to_bits() != s.to_bits());
+            assert_eq!(first, None, "{SECTIONS} sections, {len} samples");
+        }
+    }
+
+    #[test]
+    fn wavefront_matches_the_scalar_cascade() {
+        assert_matches_scalar::<8, 1>();
+        assert_matches_scalar::<9, 2>();
+        assert_matches_scalar::<16, 2>();
+        assert_matches_scalar::<22, 3>();
+    }
 }
