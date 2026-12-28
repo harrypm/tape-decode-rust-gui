@@ -369,7 +369,7 @@ Options:
           Enable debug-level logging unless RUST_LOG supplies an explicit filter
 
       --threads <THREADS>
-          Number of demodulating threads; defaults to the number of CPUs
+          Number of threads for each stage that runs in parallel: decoding a FLAC capture, demodulating and finishing the blocks; defaults to the number of CPUs
 
       --monitor
           Also write the audio to standard output as 16-bit WAV while it is decoded, for listening to a decode as it runs. Needs an output file

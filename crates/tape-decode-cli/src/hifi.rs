@@ -22,8 +22,8 @@ use crate::cli::{init_logging, parse_frequency, resolve_profile, CliSampleFormat
 use crate::os;
 use crate::reader::{open_source, DecodeReader};
 use tape_decode::{
-    AudioMode, CompanderParams, Demodulated, DropoutMode, EnvelopeDetection, Finisher, FmAudioSystem,
-    HifiRequest, HifiSpec, PostProcessor,
+    AudioMode, CompanderParams, Demodulated, DropoutMode, EnvelopeDetection, FinishJob, Finished, Finisher,
+    FmAudioSystem, HifiRequest, HifiSpec, PostProcessor, Tally,
 };
 
 /// Blocks of the capture's start measured by `--bias-guess`: ten seconds.
@@ -116,7 +116,7 @@ pub struct HifiDecodeArgs {
     /// Enable debug-level logging unless RUST_LOG supplies an explicit filter.
     #[arg(long)]
     debug: bool,
-    /// Number of demodulating threads; defaults to the number of CPUs.
+    /// Number of threads for each stage that runs in parallel: decoding a FLAC capture, demodulating and finishing the blocks; defaults to the number of CPUs.
     #[arg(long)]
     threads: Option<usize>,
     /// Also write the audio to standard output as 16-bit WAV while it is decoded, for listening to a decode as it runs. Needs an output file.
@@ -555,28 +555,47 @@ pub fn run(mut args: HifiDecodeArgs) -> Result<()> {
         spec.block_frames(),
         f64::from(request.output_rate_hz),
     );
-    let (block_tx, block_rx) = sync_channel::<[Vec<f32>; 2]>(4);
+    // Blocks finish on `threads` threads and reach the writer in any order;
+    // it restores the order.
+    let (job_tx, job_rx) = sync_channel::<(u64, FinishJob)>(threads);
+    let (block_tx, block_rx) = sync_channel::<(u64, Finished)>(threads);
     let spec_ref = &spec;
     let reader_ref = &mut reader;
-    let (written, rf_samples, offsets, lost) = std::thread::scope(|scope| -> Result<_> {
-        let writer = scope.spawn(move || write_blocks(block_rx, post, sinks, &channel_lists));
+    let (written, rf_samples) = std::thread::scope(|scope| -> Result<_> {
+        let writer = scope.spawn(move || write_blocks(block_rx, post, Tally::new(spec_ref), sinks, &channel_lists));
+        let job_rx = Arc::new(Mutex::new(job_rx));
+        for _ in 0..threads {
+            let (job_rx, block_tx) = (Arc::clone(&job_rx), block_tx.clone());
+            scope.spawn(move || loop {
+                let job = job_rx.lock().expect("no finishing thread panics holding the queue").recv();
+                let Ok((index, job)) = job else { break };
+                if block_tx.send((index, spec_ref.finish(job))).is_err() {
+                    break;
+                }
+            });
+        }
+        // The queue closes once its threads stop, as they do when the writer
+        // has stopped.
+        drop((job_rx, block_tx));
 
         let mut finisher = Finisher::new(spec_ref);
         let mut blocks = 0u64;
         let mut reported = 0u64;
-        let send = |finisher: &mut Finisher| -> Result<bool> {
-            while let Some(block) = finisher.next_block() {
-                if block_tx.send(block).is_err() {
-                    return Ok(false);
+        let mut jobs = 0u64;
+        let mut send = |finisher: &mut Finisher| -> bool {
+            while let Some(job) = finisher.next_job() {
+                if job_tx.send((jobs, job)).is_err() {
+                    return false;
                 }
+                jobs += 1;
             }
-            Ok(true)
+            true
         };
         let mut open = true;
         let rf_samples = demodulate_stream(reader_ref, spec_ref, threads, None, &stop, |block| {
             blocks += 1;
             finisher.push(block);
-            open = open && send(&mut finisher)?;
+            open = open && send(&mut finisher);
             if !open {
                 bail!("the audio writer stopped");
             }
@@ -596,18 +615,18 @@ pub fn run(mut args: HifiDecodeArgs) -> Result<()> {
         let rf_samples = match rf_samples {
             Ok(Some(rf_samples)) => {
                 finisher.end(rf_samples);
-                send(&mut finisher)?;
+                send(&mut finisher);
                 Ok(rf_samples)
             }
             Ok(None) => unreachable!("a stream without a block limit runs to its end"),
             Err(error) => Err(error),
         };
-        drop(block_tx);
+        drop(job_tx);
         let written = writer.join().expect("the audio writer does not panic")?;
         let rf_samples = rf_samples?;
-        Ok((written, rf_samples, finisher.carrier_offsets(), finisher.lost_shares()))
+        Ok((written, rf_samples))
     })?;
-    let (mut sinks, peaks, frames) = written;
+    let (mut sinks, peaks, frames, tally) = written;
 
     // The monitor ends with the decode, before a normalizing pass.
     if args.monitor {
@@ -645,7 +664,7 @@ pub fn run(mut args: HifiDecodeArgs) -> Result<()> {
     if !args.normalize {
         tracing::info!("Peak level {:.2} %", peaks[0].max(peaks[1]) * 100.0);
     }
-    report_carriers(system, offsets, lost);
+    report_carriers(system, tally.carrier_offsets(), tally.lost_shares());
     Ok(())
 }
 
@@ -838,38 +857,48 @@ fn read_blocks(
     Ok(total.map(|total| total as u64))
 }
 
-/// Post-process the finished blocks and write them to `sinks`, each taking
-/// the channels listed for it. Returns the sinks, the peak level of each
-/// channel and the frames written.
-fn write_blocks(
-    blocks: Receiver<[Vec<f32>; 2]>,
+/// Take the finished blocks, which come numbered in any order, in stream
+/// order: add them to `tally`, post-process them and write them to `sinks`,
+/// each taking the channels listed for it. Returns the sinks, the peak level
+/// of each channel, the frames written and the tally.
+fn write_blocks<'a>(
+    blocks: Receiver<(u64, Finished)>,
     mut post: PostProcessor,
+    mut tally: Tally<'a>,
     mut sinks: Vec<Sink>,
     channel_lists: &[Vec<usize>],
-) -> Result<(Vec<Sink>, [f32; 2], u64)> {
+) -> Result<(Vec<Sink>, [f32; 2], u64, Tally<'a>)> {
     let mut peaks = [0.0f32; 2];
     let mut frames = 0u64;
     let mut interleaved = Vec::new();
-    for [mut left, mut right] in blocks {
-        let block_peaks = post.process(&mut left, &mut right);
-        peaks = [peaks[0].max(block_peaks[0]), peaks[1].max(block_peaks[1])];
-        frames += left.len() as u64;
-        let audio = [&left, &right];
-        for (sink, channels) in sinks.iter_mut().zip(channel_lists) {
-            interleaved.clear();
-            for frame in 0..left.len() {
-                interleaved.extend(channels.iter().map(|&channel| audio[channel][frame]));
-            }
-            match sink {
-                Sink::Audio(writer) => writer.write(&interleaved)?,
-                Sink::Pending(file) => {
-                    let bytes: Vec<u8> = interleaved.iter().flat_map(|sample| sample.to_le_bytes()).collect();
-                    file.write_all(&bytes).context("failed to write the temporary audio file")?;
+    let mut waiting = BTreeMap::new();
+    let mut next = 0u64;
+    for (index, block) in blocks {
+        waiting.insert(index, block);
+        while let Some(block) = waiting.remove(&next) {
+            next += 1;
+            tally.add(&block);
+            let [mut left, mut right] = block.audio;
+            let block_peaks = post.process(&mut left, &mut right);
+            peaks = [peaks[0].max(block_peaks[0]), peaks[1].max(block_peaks[1])];
+            frames += left.len() as u64;
+            let audio = [&left, &right];
+            for (sink, channels) in sinks.iter_mut().zip(channel_lists) {
+                interleaved.clear();
+                for frame in 0..left.len() {
+                    interleaved.extend(channels.iter().map(|&channel| audio[channel][frame]));
+                }
+                match sink {
+                    Sink::Audio(writer) => writer.write(&interleaved)?,
+                    Sink::Pending(file) => {
+                        let bytes: Vec<u8> = interleaved.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+                        file.write_all(&bytes).context("failed to write the temporary audio file")?;
+                    }
                 }
             }
         }
     }
-    Ok((sinks, peaks, frames))
+    Ok((sinks, peaks, frames, tally))
 }
 
 /// Write the audio waiting in `target`'s temporary file to `file`, its final

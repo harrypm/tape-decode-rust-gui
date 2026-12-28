@@ -11,9 +11,8 @@ pub use decode::{
     BLOCKSIZE,
 };
 pub use hifi::{
-    AudioMode, CompanderParams, Demodulated, DropoutMode, EnvelopeDetection, Finisher, HifiRequest,
-    HifiSpec,
-    PostProcessor, INTERMEDIATE_RATE,
+    AudioMode, CompanderParams, Demodulated, DropoutMode, EnvelopeDetection, FinishJob, Finished, Finisher,
+    HifiRequest, HifiSpec, PostProcessor, Tally, INTERMEDIATE_RATE,
 };
 pub use request::{
     BoostBpf, BoostRampFilter, ClampAgc, ColorSystem, DecodeOptions, DecodeProfile, DecodeRequest,

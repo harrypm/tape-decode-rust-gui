@@ -2,12 +2,14 @@
 //! the video heads (VHS HiFi, Video8 AFM, Beta HiFi), from the RF capture to
 //! audio.
 //!
-//! The decode runs in three steps. [`HifiSpec::demodulate`] turns a block of
+//! The decode runs in four steps. [`HifiSpec::demodulate`] turns a block of
 //! RF into the carriers' audio at [`INTERMEDIATE_RATE`]; it keeps no state,
 //! so blocks demodulate in any order and in parallel. A [`Finisher`] joins
-//! the blocks in stream order, joins the heads' carriers where each head has
-//! its own, compensates dropouts, removes the head-switch pulses and
-//! resamples to the output rate. A [`PostProcessor`] then undoes the
+//! the blocks in stream order and cuts the joined audio into overlapping
+//! [`FinishJob`]s. [`HifiSpec::finish`] joins the heads' carriers where each
+//! head has its own, compensates dropouts, removes the head-switch pulses and
+//! resamples to the output rate; it too keeps no state, and a [`Tally`] adds
+//! up what it measured, in stream order. A [`PostProcessor`] then undoes the
 //! recorder's emphasis and compression and mixes the carriers into the
 //! output channels.
 
@@ -391,7 +393,7 @@ impl HifiSpec {
 
     /// Offset of each decoded carrier from its nominal frequency, in Hz, as
     /// the mean of a demodulated block. Carriers that alternate with the
-    /// heads are measured once they are joined: [`Finisher::carrier_offsets`].
+    /// heads are measured once they are joined: [`Tally::carrier_offsets`].
     pub fn carrier_offsets(&self, block: &Demodulated) -> [Option<f64>; 2] {
         [0, 1].map(|channel| {
             block.0[channel]
@@ -411,11 +413,13 @@ impl HifiSpec {
         (low - self.context, high + self.context)
     }
 
-    /// Finish output frames `[first, first + frames)` from the intermediate
-    /// audio over [`Self::audio_span`]: the heads' carriers joined, dropouts,
-    /// head switches, the output rate and the gain. A mode that decodes one
-    /// channel has it on both.
-    fn finish(&self, first: u64, frames: usize, channels: [Option<Lanes>; 2]) -> Finished {
+    /// Finish a block a [`Finisher`] cut: its output frames from the
+    /// intermediate audio over [`Self::audio_span`], with the heads' carriers
+    /// joined, dropouts, head switches, the output rate and the gain. A mode
+    /// that decodes one channel has it on both. Blocks finish in any order
+    /// and in parallel.
+    pub fn finish(&self, job: FinishJob) -> Finished {
+        let FinishJob { first, frames, channels } = job;
         let (start, end) = self.audio_span(first, frames);
         let counted = self.context as usize..(end - start - self.context) as usize;
         let mut channels = if self.second_head.is_some() {
@@ -527,11 +531,19 @@ impl Lanes {
 /// a [`Finisher`] takes. A channel the audio mode does not use is `None`.
 pub struct Demodulated([Option<Lanes>; 2]);
 
-/// A finished block: the audio of each channel, and of the intermediate
-/// samples between the context the count that were measured, how many of
-/// each channel were lost and the sum of each channel's.
-struct Finished {
-    audio: [Vec<f32>; 2],
+/// A block of joined audio a [`Finisher`] cut, with the context either side
+/// that [`HifiSpec::finish`] reads.
+pub struct FinishJob {
+    first: u64,
+    frames: usize,
+    channels: [Option<Lanes>; 2],
+}
+
+/// A finished block: the output audio of each channel, and of the
+/// intermediate samples between the context the count that were measured,
+/// how many of each channel were lost and the sum of each channel's.
+pub struct Finished {
+    pub audio: [Vec<f32>; 2],
     lost: [usize; 2],
     sums: [f64; 2],
     measured: usize,
@@ -544,9 +556,9 @@ fn mean(audio: &[f32]) -> f64 {
     audio.iter().map(|&v| f64::from(v)).sum::<f64>() / audio.len() as f64
 }
 
-/// Joins demodulated blocks, pushed in stream order, into finished output
-/// blocks. The intermediate audio is mirrored about both ends of the stream
-/// for the context the first and last blocks lack.
+/// Joins demodulated blocks, pushed in stream order, and cuts the joined
+/// audio into the blocks to finish. The intermediate audio is mirrored about
+/// both ends of the stream for the context the first and last blocks lack.
 pub struct Finisher<'a> {
     spec: &'a HifiSpec,
     /// Intermediate audio from absolute sample `base` on.
@@ -556,13 +568,6 @@ pub struct Finisher<'a> {
     /// Total intermediate samples and output frames, once the end is known.
     totals: Option<(i64, u64)>,
     next_frame: u64,
-    /// Samples of each channel found lost, of `examined` looked at.
-    lost: [u64; 2],
-    examined: u64,
-    /// Sum of each channel's audio as it was demodulated, over `measured`
-    /// samples.
-    sums: [f64; 2],
-    measured: u64,
 }
 
 impl<'a> Finisher<'a> {
@@ -582,32 +587,7 @@ impl<'a> Finisher<'a> {
             pushed: 0,
             totals: None,
             next_frame: 0,
-            lost: [0; 2],
-            examined: 0,
-            sums: [0.0; 2],
-            measured: 0,
         }
-    }
-
-    /// Offset of each decoded channel's carrier from its nominal frequency,
-    /// in Hz, over the audio finished so far; of carriers that alternate
-    /// with the heads, the offset of both together.
-    pub fn carrier_offsets(&self) -> [Option<f64>; 2] {
-        [0, 1].map(|channel| {
-            (self.audio[channel].is_some() && self.measured > 0).then(|| {
-                self.sums[channel] / self.measured as f64 * self.spec.request.deviations_hz[channel]
-            })
-        })
-    }
-
-    /// Share of the audio finished so far in which each carrier was lost.
-    /// `None` for a carrier that is not decoded, and while dropouts are not
-    /// looked for.
-    pub fn lost_shares(&self) -> [Option<f64>; 2] {
-        [0, 1].map(|channel| {
-            (self.audio[channel].is_some() && self.examined > 0)
-                .then(|| self.lost[channel] as f64 / self.examined as f64)
-        })
     }
 
     /// Append the next demodulated block.
@@ -635,9 +615,9 @@ impl<'a> Finisher<'a> {
         self.totals = Some((total, self.spec.output_frames(rf_samples)));
     }
 
-    /// The next finished output block, a channel's carrier each, or `None`
-    /// while it waits for more of the stream or once the stream is finished.
-    pub fn next_block(&mut self) -> Option<[Vec<f32>; 2]> {
+    /// The next block to finish, or `None` while it waits for more of the
+    /// stream or once the stream is finished.
+    pub fn next_job(&mut self) -> Option<FinishJob> {
         let frames = match self.totals {
             Some((total, frames)) if total > 0 => {
                 (frames.saturating_sub(self.next_frame)).min(self.spec.block_frames() as u64) as usize
@@ -670,18 +650,8 @@ impl<'a> Finisher<'a> {
                 .collect()
         };
         let channels = [0, 1].map(|channel| self.audio[channel].as_ref().map(|lanes| lanes.map(window)));
-        let finished = self.spec.finish(self.next_frame, frames, channels);
+        let job = FinishJob { first: self.next_frame, frames, channels };
         self.next_frame += frames as u64;
-        if self.spec.dropout.is_some() {
-            for (total, lost) in self.lost.iter_mut().zip(finished.lost) {
-                *total += lost as u64;
-            }
-            self.examined += finished.measured as u64;
-        }
-        for (total, sum) in self.sums.iter_mut().zip(finished.sums) {
-            *total += sum;
-        }
-        self.measured += finished.measured as u64;
 
         // Drop the audio no later block reads; the mirror about the end of
         // the stream reaches a few samples before the last block's span.
@@ -690,7 +660,61 @@ impl<'a> Finisher<'a> {
             lane.drain(..(keep_from - self.base) as usize);
         }
         self.base = keep_from;
-        Some(finished.audio)
+        Some(job)
+    }
+}
+
+/// What the finished blocks measured, added in stream order: how far each
+/// carrier sits from its nominal frequency, and how much of it was lost.
+pub struct Tally<'a> {
+    spec: &'a HifiSpec,
+    /// Samples of each channel found lost, of `examined` looked at.
+    lost: [u64; 2],
+    examined: u64,
+    /// Sum of each channel's audio as it was demodulated, over `measured`
+    /// samples.
+    sums: [f64; 2],
+    measured: u64,
+}
+
+impl<'a> Tally<'a> {
+    pub fn new(spec: &'a HifiSpec) -> Self {
+        Tally { spec, lost: [0; 2], examined: 0, sums: [0.0; 2], measured: 0 }
+    }
+
+    /// Add the next finished block.
+    pub fn add(&mut self, block: &Finished) {
+        if self.spec.dropout.is_some() {
+            for (total, lost) in self.lost.iter_mut().zip(block.lost) {
+                *total += lost as u64;
+            }
+            self.examined += block.measured as u64;
+        }
+        for (total, sum) in self.sums.iter_mut().zip(block.sums) {
+            *total += sum;
+        }
+        self.measured += block.measured as u64;
+    }
+
+    /// Offset of each decoded channel's carrier from its nominal frequency,
+    /// in Hz, over the blocks added; of carriers that alternate with the
+    /// heads, the offset of both together.
+    pub fn carrier_offsets(&self) -> [Option<f64>; 2] {
+        let decodes = self.spec.request.mode.decodes();
+        [0, 1].map(|channel| {
+            (decodes[channel] && self.measured > 0).then(|| {
+                self.sums[channel] / self.measured as f64 * self.spec.request.deviations_hz[channel]
+            })
+        })
+    }
+
+    /// Share of the blocks added in which each carrier was lost. `None` for
+    /// a carrier that is not decoded, and while dropouts are not looked for.
+    pub fn lost_shares(&self) -> [Option<f64>; 2] {
+        let decodes = self.spec.request.mode.decodes();
+        [0, 1].map(|channel| {
+            (decodes[channel] && self.examined > 0).then(|| self.lost[channel] as f64 / self.examined as f64)
+        })
     }
 }
 
@@ -743,9 +767,13 @@ mod tests {
         let total = capture.len() as i64;
         let samples = spec.intermediate_samples(capture.len() as u64) as usize;
         let mut finisher = Finisher::new(spec);
+        let mut tally = Tally::new(spec);
         let mut output = [Vec::new(), Vec::new()];
         let mut drain = |finisher: &mut Finisher| {
-            while let Some([left, right]) = finisher.next_block() {
+            while let Some(job) = finisher.next_job() {
+                let block = spec.finish(job);
+                tally.add(&block);
+                let [left, right] = block.audio;
                 output[0].extend(left);
                 output[1].extend(right);
             }
@@ -764,7 +792,7 @@ mod tests {
         }
         finisher.end(capture.len() as u64);
         drain(&mut finisher);
-        let lost = finisher.lost_shares();
+        let lost = tally.lost_shares();
         (output, lost)
     }
 
