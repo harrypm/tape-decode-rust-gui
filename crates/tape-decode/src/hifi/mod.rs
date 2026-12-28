@@ -32,7 +32,7 @@ use dropout::DropoutCompensator;
 use heads::HeadCarriers;
 use headswitch::HeadSwitch;
 use resample::{
-    cic_droop_compensation, cic_time_offset, crossing_density, rational, Resampler, CIC_ORDER,
+    cic_droop_compensation, cic_time_offset, rational, CrossingWeights, Crossings, Resampler, CIC_ORDER,
     CROSSING_WEIGHT, MAX_DECIMATION,
 };
 
@@ -125,9 +125,9 @@ pub struct HifiRequest {
 /// One carrier's band-pass and the scaling of its discriminator.
 struct Carrier {
     sections: Vec<Sos<f32>>,
-    /// Decimator output of the resting carrier, and its weight per sample.
+    /// The discriminator's weights, and its output for the resting carrier.
+    weights: CrossingWeights,
     rest: i64,
-    zero_weight: i64,
     /// Audio per unit of decimator output.
     scale: f64,
 }
@@ -279,8 +279,8 @@ impl HifiSpec {
                 centre_hz + half_width,
                 request.input_rate_hz,
             )),
+            weights: CrossingWeights::new(self.decimation, (rest * CROSSING_WEIGHT as f64).round() as i64),
             rest: (rest * full_scale).round() as i64,
-            zero_weight: (rest * CROSSING_WEIGHT as f64).round() as i64,
             scale: request.input_rate_hz / (2.0 * request.deviations_hz[channel] * full_scale),
         }
     }
@@ -334,8 +334,10 @@ impl HifiSpec {
         assert!(samples <= BLOCK_SAMPLES);
         let first = (block * BLOCK_SAMPLES as u64) as i64;
         let audio_of = |carrier: &Carrier, filtered: &[f32]| {
-            let density = crossing_density(filtered, self.decimation, carrier.zero_weight);
-            let baseband: Vec<f32> = density
+            let mut crossings = Crossings::new(&carrier.weights, filtered.len());
+            crossings.take(0, filtered, filtered.len());
+            let baseband: Vec<f32> = crossings
+                .finish()
                 .iter()
                 .map(|&value| (value.wrapping_sub(carrier.rest) as f64 * carrier.scale) as f32)
                 .collect();

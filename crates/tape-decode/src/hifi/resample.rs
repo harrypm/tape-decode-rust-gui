@@ -4,6 +4,8 @@
 
 use std::f64::consts::PI;
 
+use crate::optimized::product_signs;
+
 /// Order of the CIC decimator behind the discriminator.
 pub(crate) const CIC_ORDER: usize = 8;
 /// Weight of one zero crossing in the decimator's integer arithmetic.
@@ -17,54 +19,142 @@ const STOP_DB: f64 = 150.0;
 const MAX_EXACT_PHASES: i128 = 2048;
 const INTERPOLATED_PHASES: i128 = 1024;
 
-/// Zero-crossing discriminator and decimator. Each pair of neighbouring
-/// samples of opposite sign counts one crossing; the crossing density, which
-/// is twice the instantaneous frequency over the sample rate, is decimated by
-/// `decimation` through a CIC filter in exact integer arithmetic.
+/// The weights of a carrier's zero-crossing discriminator and decimator.
+/// Each pair of neighbouring samples of opposite sign counts one crossing;
+/// the crossing density, which is twice the instantaneous frequency over the
+/// sample rate, is decimated by `decimation` through a CIC filter in exact
+/// integer arithmetic.
 ///
 /// A pair with a zero sample carries no direction and counts `zero_weight`,
 /// the weight of the resting carrier, so digital silence demodulates to
 /// silence.
 ///
-/// Output `j` is taken after input sample `(j + 1) * decimation - 1` and is
-/// scaled by [`CROSSING_WEIGHT`]` * decimation^`[`CIC_ORDER`]. The first
-/// [`CIC_ORDER`]` + 1` outputs see the start of the slice instead of the
-/// signal before it.
-pub(crate) fn crossing_density(filtered: &[f32], decimation: usize, zero_weight: i64) -> Vec<i64> {
-    assert!((1..=MAX_DECIMATION).contains(&decimation));
-    let mut integrators = [0i64; CIC_ORDER];
-    let mut combs = [0i64; CIC_ORDER];
-    let mut previous = filtered.first().copied().unwrap_or(0.0);
-    let mut output = Vec::with_capacity(filtered.len() / decimation);
-    for chunk in filtered.chunks_exact(decimation) {
-        for &sample in chunk {
-            let product = sample * previous;
-            previous = sample;
-            let weight = if product < 0.0 {
-                CROSSING_WEIGHT
-            } else if product == 0.0 {
-                zero_weight
-            } else {
-                0
-            };
-            // Each integrator adds its predecessor's previous value: one add
-            // of latency per stage, the stages independent of each other.
-            for stage in (1..CIC_ORDER).rev() {
-                integrators[stage] = integrators[stage].wrapping_add(integrators[stage - 1]);
-            }
-            integrators[0] = integrators[0].wrapping_add(weight);
-        }
-        let mut value = integrators[CIC_ORDER - 1];
-        for comb in &mut combs {
-            let difference = value.wrapping_sub(*comb);
-            *comb = value;
-            value = difference;
-        }
-        output.push(value);
-    }
-    output
+/// The filter, [`CIC_ORDER`] integrators each a sample behind the one before,
+/// the decimation and [`CIC_ORDER`] combs, is [`CIC_ORDER`] boxcars of
+/// `decimation` samples in a row. It runs as their impulse response: a pair
+/// that counts adds its share to each of the [`CIC_ORDER`] outputs it reaches,
+/// from its own group of `decimation` samples on, and the others cost
+/// nothing. The sums are those of the integrators and combs, in integers and
+/// so in any order.
+pub(crate) struct CrossingWeights {
+    decimation: usize,
+    /// The shares of a crossing and of a pair with a zero sample: row `r`
+    /// for the pair whose later sample is at place `r` of its group.
+    crossing: Vec<[i64; CIC_ORDER]>,
+    resting: Vec<[i64; CIC_ORDER]>,
 }
 
+impl CrossingWeights {
+    pub(crate) fn new(decimation: usize, zero_weight: i64) -> Self {
+        assert!((1..=MAX_DECIMATION).contains(&decimation));
+        let shares = cic_shares(decimation);
+        let weighted = |weight: i64| -> Vec<[i64; CIC_ORDER]> {
+            shares.iter().map(|row| row.map(|share| share.wrapping_mul(weight))).collect()
+        };
+        CrossingWeights { decimation, crossing: weighted(CROSSING_WEIGHT), resting: weighted(zero_weight) }
+    }
+}
+
+/// The decimated crossing density of a signal given in pieces.
+///
+/// Output `j` is taken after input sample `(j + 1) * decimation - 1` and is
+/// scaled by [`CROSSING_WEIGHT`]` * decimation^`[`CIC_ORDER`]. The first
+/// [`CIC_ORDER`]` + 1` outputs see the start of the signal instead of what
+/// came before it.
+pub(crate) struct Crossings<'a> {
+    weights: &'a CrossingWeights,
+    /// Samples that reach an output: the whole groups.
+    used: usize,
+    /// With room for the shares that reach past the last output.
+    output: Vec<i64>,
+}
+
+impl<'a> Crossings<'a> {
+    /// For a signal of `samples` samples.
+    pub(crate) fn new(weights: &'a CrossingWeights, samples: usize) -> Self {
+        let outputs = samples / weights.decimation;
+        Crossings { weights, used: outputs * weights.decimation, output: vec![0; outputs + CIC_ORDER - 1] }
+    }
+
+    /// Count the pairs of a piece: `samples` from sample `first` of the
+    /// signal on, of which the first `fresh` were in no piece before. The
+    /// pairs counted are those whose earlier sample is fresh, so each piece
+    /// holds the sample after its fresh ones, unless the signal ends there.
+    /// The pieces come in any order.
+    pub(crate) fn take(&mut self, first: usize, samples: &[f32], fresh: usize) {
+        let CrossingWeights { decimation, crossing, resting } = self.weights;
+        let decimation = *decimation;
+        // The signal's first sample is paired with itself.
+        if first == 0 && fresh > 0 && self.used > 0 && samples[0] * samples[0] == 0.0 {
+            for (sum, share) in self.output.iter_mut().zip(&resting[0]) {
+                *sum = sum.wrapping_add(*share);
+            }
+        }
+        // The pairs by their later sample, the first of them `first + 1`.
+        let pairs = fresh.min(samples.len().saturating_sub(1)).min(self.used.saturating_sub(first + 1));
+        if pairs == 0 {
+            return;
+        }
+        // The group the pairs are in, and the sample it ends before.
+        let mut group = (first + 1) / decimation;
+        let mut group_end = (group + 1) * decimation;
+        for (index, (later, earlier)) in samples[1..=pairs].chunks(64).zip(samples[..pairs].chunks(64)).enumerate() {
+            let (negative, zero) = product_signs(later, earlier);
+            let mut counted = negative | zero;
+            while counted != 0 {
+                let bit = counted.trailing_zeros();
+                counted &= counted - 1;
+                let sample = first + 1 + 64 * index + bit as usize;
+                while sample >= group_end {
+                    group += 1;
+                    group_end += decimation;
+                }
+                let weighted = if zero >> bit & 1 == 1 { resting } else { crossing };
+                let sums: &mut [i64; CIC_ORDER] = (&mut self.output[group..group + CIC_ORDER])
+                    .try_into()
+                    .expect("a slice of that length");
+                for (sum, share) in sums.iter_mut().zip(&weighted[sample + decimation - group_end]) {
+                    *sum = sum.wrapping_add(*share);
+                }
+            }
+        }
+    }
+
+    /// The outputs, once the pieces have covered the signal.
+    pub(crate) fn finish(mut self) -> Vec<i64> {
+        self.output.truncate(self.used / self.weights.decimation);
+        self.output
+    }
+}
+/// The share of a pair's weight that each output takes: row `r`, for the
+/// pair whose later sample is at place `r` of its group of `decimation`,
+/// holds the shares of that group's output and the [`CIC_ORDER`]` - 1` after.
+fn cic_shares(decimation: usize) -> Vec<[i64; CIC_ORDER]> {
+    // The boxcars in a row.
+    let mut response = vec![1i64];
+    for _ in 0..CIC_ORDER {
+        let mut longer = vec![0i64; response.len() + decimation - 1];
+        for (index, &value) in response.iter().enumerate() {
+            for sum in &mut longer[index..index + decimation] {
+                *sum = sum.wrapping_add(value);
+            }
+        }
+        response = longer;
+    }
+    // An output is taken at its group's last sample, which the integrators
+    // one behind the other reach `CIC_ORDER - 1` samples late.
+    (0..decimation)
+        .map(|place| {
+            core::array::from_fn(|later| {
+                ((later + 1) * decimation)
+                    .checked_sub(CIC_ORDER + place)
+                    .and_then(|index| response.get(index))
+                    .copied()
+                    .unwrap_or(0)
+            })
+        })
+        .collect()
+}
 /// Twice the time, in input samples, between decimator output 0 and input
 /// sample 0: `2 * time(j) = 2 * j * decimation + cic_time_offset`.
 pub(crate) fn cic_time_offset(decimation: usize) -> i128 {
@@ -254,6 +344,107 @@ mod tests {
         assert_eq!(rational(40.0e6 / 192_000.0, 1 << 24), (625, 3));
         let (p, q) = rational(28_636_363.0 / 192_000.0, 1 << 24);
         assert!((p as f64 / q as f64 * 192_000.0 - 28_636_363.0).abs() < 1e-3);
+    }
+
+    /// The crossing density of a signal given whole.
+    fn crossing_density(filtered: &[f32], decimation: usize, zero_weight: i64) -> Vec<i64> {
+        let weights = CrossingWeights::new(decimation, zero_weight);
+        let mut crossings = Crossings::new(&weights, filtered.len());
+        crossings.take(0, filtered, filtered.len());
+        crossings.finish()
+    }
+
+    /// The decimator as integrators and combs, a sample at a time.
+    fn integrators_and_combs(filtered: &[f32], decimation: usize, zero_weight: i64) -> Vec<i64> {
+        let mut integrators = [0i64; CIC_ORDER];
+        let mut combs = [0i64; CIC_ORDER];
+        let mut previous = filtered.first().copied().unwrap_or(0.0);
+        let mut output = Vec::new();
+        for chunk in filtered.chunks_exact(decimation) {
+            for &sample in chunk {
+                let product = sample * previous;
+                previous = sample;
+                let weight = if product < 0.0 {
+                    CROSSING_WEIGHT
+                } else if product == 0.0 {
+                    zero_weight
+                } else {
+                    0
+                };
+                // Each integrator adds the previous value of the one before.
+                for stage in (1..CIC_ORDER).rev() {
+                    integrators[stage] = integrators[stage].wrapping_add(integrators[stage - 1]);
+                }
+                integrators[0] = integrators[0].wrapping_add(weight);
+            }
+            let mut value = integrators[CIC_ORDER - 1];
+            for comb in &mut combs {
+                let difference = value.wrapping_sub(*comb);
+                *comb = value;
+                value = difference;
+            }
+            output.push(value);
+        }
+        output
+    }
+
+    #[test]
+    fn decimator_equals_integrators_and_combs() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut noise = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 40) as f32 / (1u64 << 23) as f32 - 1.0
+        };
+        // Noise with runs of silence and of samples whose products vanish.
+        let signal: Vec<f32> = (0..20_000)
+            .map(|index| match index / 700 % 5 {
+                3 => 0.0,
+                4 => 1.0e-30 * noise(),
+                _ => noise(),
+            })
+            .collect();
+        for decimation in [1, 2, 3, 7, 8, 9, 26, 52, 64, 65, MAX_DECIMATION] {
+            for len in [0, 1, 2, decimation - 1, decimation, 63, 64, 65, 66, 1_000, 4_099, signal.len()] {
+                for start in [0, 2_100, 2_799] {
+                    let part = &signal[start..(start + len).min(signal.len())];
+                    assert_eq!(
+                        crossing_density(part, decimation, 1_234),
+                        integrators_and_combs(part, decimation, 1_234),
+                        "decimation {decimation}, {len} samples from {start}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Pieces from the last to the first, each with the sample after it, and
+    /// pieces in a mixed order count what the whole signal does.
+    #[test]
+    fn decimator_counts_a_signal_in_pieces() {
+        let signal: Vec<f32> = (0..10_000)
+            .map(|index| if index / 300 % 4 == 2 { 0.0 } else { (0.9 * index as f32).sin() })
+            .collect();
+        for decimation in [1, 7, 52] {
+            let weights = CrossingWeights::new(decimation, 777);
+            let whole = integrators_and_combs(&signal, decimation, 777);
+            for size in [1, 63, 64, 65, 1_000, 4_096] {
+                let mut starts: Vec<usize> = (0..signal.len()).step_by(size).collect();
+                starts.reverse();
+                let mut mixed = starts.clone();
+                mixed.rotate_left(starts.len() / 3);
+                for order in [starts, mixed] {
+                    let mut crossings = Crossings::new(&weights, signal.len());
+                    for first in order {
+                        let fresh = size.min(signal.len() - first);
+                        let end = (first + fresh + 1).min(signal.len());
+                        crossings.take(first, &signal[first..end], fresh);
+                    }
+                    assert_eq!(crossings.finish(), whole, "decimation {decimation}, pieces of {size}");
+                }
+            }
+        }
     }
 
     /// The decimator equals `CIC_ORDER` boxcars of `decimation` samples.
