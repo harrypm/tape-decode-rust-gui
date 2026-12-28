@@ -37,6 +37,40 @@ pub(crate) fn sosfiltfilt_f32(sos: &[Sos<f32>], input_array: &[f32]) -> Vec<f32>
     sosfiltfilt(sos, input_array)
 }
 
+/// Samples of the result that [`sosfiltfilt_f32_pieces`] hands out at a time.
+#[cfg(nightly_portable_simd)]
+const PIECE: usize = 4096;
+
+/// Memory of [`sosfiltfilt_f32_pieces`], which a caller filtering signal
+/// after signal keeps between them.
+#[derive(Default)]
+pub(crate) struct FilterWork {
+    /// The forward pass over the padded signal, then a piece of the result.
+    memory: Vec<f32>,
+}
+
+/// [`sosfiltfilt_f32`] with the result handed to `take` in pieces, from the
+/// last to the first, instead of stored: the backward pass makes it in that
+/// order, and what reads it once then finds it in the cache.
+///
+/// `take(first, samples, fresh)` gets the result from sample `first` on. The
+/// first `fresh` samples are new; after them come up to `lookahead` of those
+/// the piece before started with, fewer only at the end of the signal.
+pub(crate) fn sosfiltfilt_f32_pieces(
+    sos: &[Sos<f32>],
+    input_array: &[f32],
+    lookahead: usize,
+    work: &mut FilterWork,
+    mut take: impl FnMut(usize, &[f32], usize),
+) {
+    #[cfg(nightly_portable_simd)]
+    if sos.len() == 22 && wavefront_pieces::<22, 3>(sos, input_array, lookahead, work, &mut take) {
+        return;
+    }
+    let _ = lookahead;
+    work.memory = sosfiltfilt_f32(sos, input_array);
+    take(0, &work.memory, work.memory.len());
+}
 #[inline]
 fn sosfiltfilt(sos: &[Sos<f32>], input_array: &[f32]) -> Vec<f32> {
     match sos.len() {
@@ -523,9 +557,67 @@ impl<const SECTIONS: usize, const VECTORS: usize> Wavefront<SECTIONS, VECTORS> {
     }
 }
 
-/// `sosfiltfilt_stack`, with both passes run through a `Wavefront`. Each pass
-/// feeds `SECTIONS - 1` zeros after its last sample to bring that sample out
-/// of the cascade; the state they leave is never read.
+/// The forward pass of a zero-phase filter over `input_array`, which is
+/// longer than `edge + SECTIONS` samples, into `filtered`: the signal and its
+/// right padding of `edge` samples. `init_reduced` is the cascade at rest on
+/// a unit input. `SECTIONS - 1` zeros after the last sample bring it out of
+/// the cascade; the state they leave is never read.
+#[cfg(nightly_portable_simd)]
+fn wavefront_forward<const SECTIONS: usize, const VECTORS: usize>(
+    init_reduced: [ReducedBiquad; SECTIONS],
+    edge: usize,
+    input_array: &[f32],
+    filtered: &mut Vec<f32>,
+) {
+    debug_assert!(edge >= SECTIONS);
+    let n = input_array.len();
+    let lag = SECTIONS - 1;
+    let left_end = input_array[0];
+    let right_end = input_array[n - 1];
+
+    let mut forward_sections = init_reduced;
+    scale_reduced_state(&mut forward_sections, 2.0 * left_end - input_array[edge]);
+    let mut left = (1..=edge).rev().map(|index| 2.0 * left_end - input_array[index]);
+    let mut wave = Wavefront::<SECTIONS, VECTORS>::start(forward_sections, &mut left);
+    // The left padding's outputs, which the first `lag` samples of the
+    // input bring out, are not kept.
+    for sample in left {
+        wave.step(sample);
+    }
+    for &sample in &input_array[..lag] {
+        wave.step(sample);
+    }
+    filtered.clear();
+    filtered.reserve(n + edge);
+    filtered.extend(input_array[lag..].iter().map(|&sample| wave.step(sample)));
+    filtered.extend((1..=edge).map(|index| wave.step(2.0 * right_end - input_array[n - 1 - index])));
+    filtered.extend((0..lag).map(|_| wave.step(0.0)));
+    debug_assert_eq!(filtered.len(), n + edge);
+}
+
+/// The backward pass over `forward`, what [`wavefront_forward`] made of a
+/// signal of `forward.len() - edge` samples, up to the signal's last sample:
+/// the next sample stepped in brings out the result at that sample.
+#[cfg(nightly_portable_simd)]
+fn wavefront_backward<const SECTIONS: usize, const VECTORS: usize>(
+    init_reduced: [ReducedBiquad; SECTIONS],
+    edge: usize,
+    forward: &[f32],
+) -> Wavefront<SECTIONS, VECTORS> {
+    let lag = SECTIONS - 1;
+    let total = forward.len();
+    let mut backward_sections = init_reduced;
+    scale_reduced_state(&mut backward_sections, forward[total - 1]);
+    let mut wave =
+        Wavefront::<SECTIONS, VECTORS>::start(backward_sections, (0..lag).map(|step| forward[total - 1 - step]));
+    // The right padding's outputs are not kept.
+    for step in lag..lag + edge {
+        wave.step(forward[total - 1 - step]);
+    }
+    wave
+}
+
+/// `sosfiltfilt_stack`, with both passes run through a `Wavefront`.
 #[cfg(nightly_portable_simd)]
 fn sosfiltfilt_wavefront<const SECTIONS: usize, const VECTORS: usize>(
     sos: &[Sos<f32>],
@@ -536,52 +628,68 @@ fn sosfiltfilt_wavefront<const SECTIONS: usize, const VECTORS: usize>(
     if n <= edge + SECTIONS {
         return sosfiltfilt_stack::<SECTIONS>(sos, input_array);
     }
-    debug_assert!(edge >= SECTIONS);
     let lag = SECTIONS - 1;
-    let total = n + edge;
-    let left_end = input_array[0];
-    let right_end = input_array[n - 1];
-
-    let mut forward_sections = init_reduced;
-    scale_reduced_state(&mut forward_sections, 2.0 * left_end - input_array[edge]);
-    let mut samples = (1..=edge)
-        .rev()
-        .map(|index| 2.0 * left_end - input_array[index])
-        .chain(input_array.iter().copied())
-        .chain((1..=edge).map(|index| 2.0 * right_end - input_array[n - 1 - index]))
-        .chain(core::iter::repeat_n(0.0, lag));
-    let mut wave = Wavefront::<SECTIONS, VECTORS>::start(forward_sections, &mut samples);
-    // The left padding's outputs are not kept.
-    for _ in 0..edge {
-        wave.step(samples.next().expect("the left padding is longer than the lag"));
-    }
-    let mut filtered: Vec<f32> = Vec::with_capacity(total);
-    filtered.extend(samples.map(|sample| wave.step(sample)));
-    debug_assert_eq!(filtered.len(), total);
-
-    // Backward pass in place: the output for the sample read at index `i`
-    // arrives `lag` steps later, when the read has moved down to `i - lag`.
-    let mut backward_sections = init_reduced;
-    scale_reduced_state(&mut backward_sections, filtered[total - 1]);
-    let mut wave = Wavefront::<SECTIONS, VECTORS>::start(
-        backward_sections,
-        (0..lag).map(|step| filtered[total - 1 - step]),
-    );
-    // The right padding's outputs are not kept.
-    for step in lag..lag + edge {
-        wave.step(filtered[total - 1 - step]);
-    }
-    for index in (0..total - lag - edge).rev() {
+    let mut filtered = Vec::new();
+    wavefront_forward::<SECTIONS, VECTORS>(init_reduced, edge, input_array, &mut filtered);
+    let mut wave = wavefront_backward::<SECTIONS, VECTORS>(init_reduced, edge, &filtered);
+    // In place: the output for the sample read at index `i` arrives `lag`
+    // steps later, when the read has moved down to `i - lag`.
+    for index in (0..n - lag).rev() {
         filtered[index + lag] = wave.step(filtered[index]);
     }
     for index in (0..lag).rev() {
         filtered[index] = wave.step(0.0);
     }
-
     filtered.truncate(n);
     filtered
 }
 
+/// [`sosfiltfilt_f32_pieces`] through a `Wavefront`, for a signal longer
+/// than `edge + SECTIONS` samples; false, with nothing done, for a shorter
+/// one.
+#[cfg(nightly_portable_simd)]
+fn wavefront_pieces<const SECTIONS: usize, const VECTORS: usize>(
+    sos: &[Sos<f32>],
+    input_array: &[f32],
+    lookahead: usize,
+    work: &mut FilterWork,
+    take: &mut impl FnMut(usize, &[f32], usize),
+) -> bool {
+    let (edge, init_reduced) = seeded_cascade::<SECTIONS>(sos);
+    let n = input_array.len();
+    if n <= edge + SECTIONS {
+        return false;
+    }
+    assert!(lookahead <= PIECE, "a piece holds the samples kept from the one before");
+    let lag = SECTIONS - 1;
+    wavefront_forward::<SECTIONS, VECTORS>(init_reduced, edge, input_array, &mut work.memory);
+    work.memory.resize(n + edge + PIECE + lookahead, 0.0);
+    let (forward, piece) = work.memory.split_at_mut(n + edge);
+    let mut wave = wavefront_backward::<SECTIONS, VECTORS>(init_reduced, edge, forward);
+    // The result from `end` on is handed out.
+    let mut end = n;
+    while end > 0 {
+        let begin = end.saturating_sub(PIECE);
+        let fresh = end - begin;
+        let kept = lookahead.min(n - end);
+        piece.copy_within(..kept, fresh);
+        // The result at a sample leaves the cascade when the pass reads
+        // `lag` samples before it, and past the signal's first sample zeros.
+        let read = begin.max(lag).min(end);
+        if read < end {
+            let read_before = &forward[read - lag..end - lag];
+            for (result, &sample) in piece[read - begin..fresh].iter_mut().zip(read_before).rev() {
+                *result = wave.step(sample);
+            }
+        }
+        for result in piece[..read - begin].iter_mut().rev() {
+            *result = wave.step(0.0);
+        }
+        take(begin, &piece[..fresh + kept], fresh);
+        end = begin;
+    }
+    true
+}
 #[inline]
 fn sosfiltfilt_ntaps(sos: &[Sos<f32>]) -> usize {
     let mut bzeros = 0;
@@ -785,6 +893,50 @@ mod tests {
             let first = wave.iter().zip(&scalar).position(|(w, s)| w.to_bits() != s.to_bits());
             assert_eq!(first, None, "{SECTIONS} sections, {len} samples");
         }
+    }
+
+    /// The pieces, with the work memory of longer and shorter signals before,
+    /// are the scalar cascade's result, each followed by the start of the
+    /// piece before.
+    fn assert_pieces_match_scalar<const SECTIONS: usize, const VECTORS: usize>() {
+        let sos = cascade(SECTIONS);
+        let edge = 3 * sosfiltfilt_ntaps(&sos);
+        let mut work = FilterWork::default();
+        for (len, lookahead) in [
+            (3 * PIECE + 17, 209),
+            (edge + SECTIONS + 1, 1),
+            (edge + SECTIONS + 2, 0),
+            (PIECE, 1),
+            (PIECE + 1, PIECE),
+            (2 * PIECE, 53),
+            (65_537, 1),
+        ] {
+            let input = signal(len);
+            let scalar = sosfiltfilt_stack::<SECTIONS>(&sos, &input);
+            let mut end = len;
+            let done = wavefront_pieces::<SECTIONS, VECTORS>(&sos, &input, lookahead, &mut work, &mut |first, samples, fresh| {
+                assert_eq!(first + fresh, end, "{SECTIONS} sections, {len} samples: the pieces follow each other");
+                assert_eq!(samples.len(), fresh + lookahead.min(len - end));
+                let differs = samples
+                    .iter()
+                    .zip(&scalar[first..])
+                    .position(|(piece, scalar)| piece.to_bits() != scalar.to_bits());
+                assert_eq!(differs, None, "{SECTIONS} sections, {len} samples, piece from {first}");
+                end = first;
+            });
+            assert!(done);
+            assert_eq!(end, 0);
+        }
+        let short = signal(edge + SECTIONS);
+        assert!(!wavefront_pieces::<SECTIONS, VECTORS>(&sos, &short, 1, &mut work, &mut |_, _, _| unreachable!()));
+    }
+
+    #[test]
+    fn wavefront_pieces_match_the_scalar_cascade() {
+        assert_pieces_match_scalar::<8, 1>();
+        assert_pieces_match_scalar::<9, 2>();
+        assert_pieces_match_scalar::<16, 2>();
+        assert_pieces_match_scalar::<22, 3>();
     }
 
     #[test]

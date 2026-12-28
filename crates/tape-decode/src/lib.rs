@@ -12,7 +12,7 @@ pub use decode::{
 };
 pub use hifi::{
     AudioMode, CompanderParams, Demodulated, DropoutMode, EnvelopeDetection, FinishJob, Finished, Finisher,
-    HifiRequest, HifiSpec, PostProcessor, Tally, INTERMEDIATE_RATE,
+    HifiRequest, HifiSpec, PostProcessor, Tally, Workspace, INTERMEDIATE_RATE,
 };
 pub use request::{
     BoostBpf, BoostRampFilter, ClampAgc, ColorSystem, DecodeOptions, DecodeProfile, DecodeRequest,

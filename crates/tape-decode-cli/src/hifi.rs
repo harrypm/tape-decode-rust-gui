@@ -24,7 +24,7 @@ use crate::os;
 use crate::reader::{open_source, DecodeReader};
 use tape_decode::{
     AudioMode, CompanderParams, Demodulated, DropoutMode, EnvelopeDetection, FinishJob, Finished, Finisher,
-    FmAudioSystem, HifiRequest, HifiSpec, PostProcessor, Tally,
+    FmAudioSystem, HifiRequest, HifiSpec, PostProcessor, Tally, Workspace,
 };
 
 /// Blocks of the capture's start measured by `--bias-guess`: ten seconds.
@@ -749,14 +749,17 @@ fn demodulate_stream(
         let reading = scope.spawn(move || read_blocks(reader, spec, max_blocks, stop, job_tx, spare_rx));
         for _ in 0..threads {
             let (job_rx, spare_tx, done_tx) = (Arc::clone(&job_rx), spare_tx.clone(), done_tx.clone());
-            scope.spawn(move || loop {
-                let job = job_rx.lock().expect("no demodulator panics holding the queue").recv();
-                let Ok(job) = job else { break };
-                let demodulated = spec.demodulate(job.block, &job.rf, job.samples);
-                // A reader that has stopped takes no buffers.
-                let _ = spare_tx.send(job.rf);
-                if done_tx.send((job.block, demodulated)).is_err() {
-                    break;
+            scope.spawn(move || {
+                let mut workspace = Workspace::default();
+                loop {
+                    let job = job_rx.lock().expect("no demodulator panics holding the queue").recv();
+                    let Ok(job) = job else { break };
+                    let demodulated = spec.demodulate(job.block, &job.rf, job.samples, &mut workspace);
+                    // A reader that has stopped takes no buffers.
+                    let _ = spare_tx.send(job.rf);
+                    if done_tx.send((job.block, demodulated)).is_err() {
+                        break;
+                    }
                 }
             });
         }

@@ -25,7 +25,7 @@ mod spectral;
 use anyhow::{bail, Result};
 use sci_rs::signal::filter::design::Sos;
 
-use crate::optimized::{narrow_sos, sosfiltfilt_f32};
+use crate::optimized::{narrow_sos, sosfiltfilt_f32_pieces, FilterWork};
 use crate::request::FmAudioSystem;
 use design::cheby2_bandpass;
 use dropout::DropoutCompensator;
@@ -327,15 +327,25 @@ impl HifiSpec {
     }
 
     /// Demodulate the first `samples` intermediate samples of block `block`
-    /// from `rf`, the input over [`Self::rf_span`].
-    pub fn demodulate(&self, block: u64, rf: &[f32], samples: usize) -> Demodulated {
+    /// from `rf`, the input over [`Self::rf_span`]. A thread demodulating
+    /// block after block keeps one `workspace` for them.
+    pub fn demodulate(&self, block: u64, rf: &[f32], samples: usize, workspace: &mut Workspace) -> Demodulated {
         let (start, end) = self.rf_span(block);
         assert_eq!(rf.len() as i64, end - start, "the RF covers the block's span");
         assert!(samples <= BLOCK_SAMPLES);
         let first = (block * BLOCK_SAMPLES as u64) as i64;
-        let audio_of = |carrier: &Carrier, filtered: &[f32]| {
-            let mut crossings = Crossings::new(&carrier.weights, filtered.len());
-            crossings.take(0, filtered, filtered.len());
+        let work = &mut workspace.filter;
+        // A carrier's band goes from the filter to the discriminator, and
+        // to `power` if given, without being stored.
+        let audio_of = |carrier: &Carrier, work: &mut FilterWork, mut power: Option<&mut Power>| {
+            let mut crossings = Crossings::new(&carrier.weights, rf.len());
+            let lookahead = power.as_ref().map_or(1, |power| power.longest());
+            sosfiltfilt_f32_pieces(&carrier.sections, rf, lookahead, work, |from, band, fresh| {
+                crossings.take(from, band, fresh);
+                if let Some(power) = &mut power {
+                    power.take(from, band);
+                }
+            });
             let baseband: Vec<f32> = crossings
                 .finish()
                 .iter()
@@ -346,15 +356,15 @@ impl HifiSpec {
                 .run(&baseband, start.div_euclid(self.decimation as i64), first, &mut audio);
             audio
         };
-        let run = |carrier: &Carrier| audio_of(carrier, &sosfiltfilt_f32(&carrier.sections, rf));
-        let with_power = |carrier: &Carrier| {
-            let filtered = sosfiltfilt_f32(&carrier.sections, rf);
-            (audio_of(carrier, &filtered), self.power(&filtered, start, first, samples))
+        let with_power = |carrier: &Carrier, work: &mut FilterWork| {
+            let mut power = Power::new(self.rate_ratio, start, first, samples);
+            let audio = audio_of(carrier, work, Some(&mut power));
+            (audio, power.finish())
         };
         Demodulated([0, 1].map(|channel| {
             let carrier = self.carriers[channel].as_ref()?;
             let Some(second) = &self.second_head else {
-                let mut audio = run(carrier);
+                let mut audio = audio_of(carrier, work, None);
                 if self.request.auto_fine_tune {
                     let nominal = self.request.carriers_hz[channel];
                     let measured = nominal + mean(&audio) * self.request.deviations_hz[channel];
@@ -362,35 +372,16 @@ impl HifiSpec {
                         .round()
                         .clamp(nominal - FINE_TUNE_LIMIT_HZ, nominal + FINE_TUNE_LIMIT_HZ);
                     if centre != nominal {
-                        audio = run(&self.carrier(channel, nominal, centre));
+                        audio = audio_of(&self.carrier(channel, nominal, centre), work, None);
                     }
                 }
                 return Some(Lanes { audio, second_head: None });
             };
             let second = second[channel].as_ref().expect("both heads decode the same channels");
-            let (audio, power) = with_power(carrier);
-            let (second_audio, second_power) = with_power(second);
+            let (audio, power) = with_power(carrier, work);
+            let (second_audio, second_power) = with_power(second, work);
             Some(Lanes { audio, second_head: Some(SecondHead { audio: second_audio, power: [power, second_power] }) })
         }))
-    }
-
-    /// Mean square of `filtered`, the RF from absolute sample `start`,
-    /// around each of the `samples` intermediate samples from `first`. The
-    /// RF is divided half way between the intermediate samples.
-    fn power(&self, filtered: &[f32], start: i64, first: i64, samples: usize) -> Vec<f32> {
-        let (p, q) = (i128::from(self.rate_ratio.0), i128::from(self.rate_ratio.1));
-        // The first input sample not before the middle of intermediate
-        // samples `index - 1` and `index`.
-        let edge = |index: i64| {
-            let numerator = (2 * i128::from(index) - 1) * p;
-            (-(-numerator).div_euclid(2 * q) - i128::from(start)) as usize
-        };
-        (first..first + samples as i64)
-            .map(|index| {
-                let part = &filtered[edge(index)..edge(index + 1)];
-                part.iter().map(|&value| value * value).sum::<f32>() / part.len() as f32
-            })
-            .collect()
     }
 
     /// Offset of each decoded carrier from its nominal frequency, in Hz, as
@@ -526,6 +517,83 @@ impl Lanes {
                 power: [lane(&second.power[0]), lane(&second.power[1])],
             }),
         }
+    }
+}
+
+/// Memory [`HifiSpec::demodulate`] works in, a block of RF in size, which
+/// goes from one block to the next instead of being asked for and returned
+/// each time.
+#[derive(Default)]
+pub struct Workspace {
+    filter: FilterWork,
+}
+
+/// Mean square of a carrier's band around each intermediate sample of a
+/// block. The band is divided half way between the intermediate samples.
+struct Power {
+    /// Input rate over [`INTERMEDIATE_RATE`] as a ratio of integers.
+    rate_ratio: (i128, i128),
+    /// Absolute sample the band starts at, and the block's first
+    /// intermediate sample.
+    start: i64,
+    first: i64,
+    output: Vec<f32>,
+    /// Intermediate samples not measured yet, the block's first ones, and
+    /// the sample of the band their part ends before.
+    left: usize,
+    end: usize,
+}
+
+impl Power {
+    fn new(rate_ratio: (u64, u64), start: i64, first: i64, samples: usize) -> Self {
+        let mut power = Power {
+            rate_ratio: (i128::from(rate_ratio.0), i128::from(rate_ratio.1)),
+            start,
+            first,
+            output: vec![0.0; samples],
+            left: samples,
+            end: 0,
+        };
+        power.end = power.edge(first + samples as i64);
+        power
+    }
+
+    /// The first sample of the band not before the middle of intermediate
+    /// samples `index - 1` and `index`.
+    fn edge(&self, index: i64) -> usize {
+        let (p, q) = self.rate_ratio;
+        let numerator = (2 * i128::from(index) - 1) * p;
+        (-(-numerator).div_euclid(2 * q) - i128::from(self.start)) as usize
+    }
+
+    /// Samples of the band that the longest part around an intermediate
+    /// sample holds, at most.
+    fn longest(&self) -> usize {
+        let (p, q) = self.rate_ratio;
+        (p / q) as usize + 1
+    }
+
+    /// Measure the parts that start in a piece of the band, `band` from its
+    /// sample `from` on. The pieces come from the last to the first, each
+    /// with [`Self::longest`] samples of the piece before after its own, or
+    /// the whole band at once.
+    fn take(&mut self, from: usize, band: &[f32]) {
+        while self.left > 0 {
+            let part_start = self.edge(self.first + self.left as i64 - 1);
+            if part_start < from {
+                break;
+            }
+            let part = &band[part_start - from..self.end - from];
+            self.output[self.left - 1] = part.iter().map(|&value| value * value).sum::<f32>() / part.len() as f32;
+            self.left -= 1;
+            self.end = part_start;
+        }
+    }
+
+    /// The mean squares, once the pieces have covered the band.
+    fn finish(self) -> Vec<f32> {
+        assert_eq!(self.left, 0, "the pieces cover the band");
+        self.output
     }
 }
 
@@ -771,6 +839,7 @@ mod tests {
         let mut finisher = Finisher::new(spec);
         let mut tally = Tally::new(spec);
         let mut output = [Vec::new(), Vec::new()];
+        let mut workspace = Workspace::default();
         let mut drain = |finisher: &mut Finisher| {
             while let Some(job) = finisher.next_job() {
                 let block = spec.finish(job);
@@ -789,7 +858,7 @@ mod tests {
                 })
                 .collect();
             let count = (samples - block * BLOCK_SAMPLES).min(BLOCK_SAMPLES);
-            finisher.push(spec.demodulate(block as u64, &rf, count));
+            finisher.push(spec.demodulate(block as u64, &rf, count, &mut workspace));
             drain(&mut finisher);
         }
         finisher.end(capture.len() as u64);
@@ -904,7 +973,7 @@ mod tests {
             let window: Vec<f32> = (start..end)
                 .map(|i| rf[(if i < 0 { -1 - i } else { i }).clamp(0, total - 1) as usize])
                 .collect();
-            let block = spec.demodulate(0, &window, BLOCK_SAMPLES);
+            let block = spec.demodulate(0, &window, BLOCK_SAMPLES, &mut Workspace::default());
             let offset = spec.carrier_offsets(&block)[0].unwrap();
             assert!((offset - 6_000.0).abs() < 20.0, "measured offset {offset}");
         }
@@ -971,5 +1040,34 @@ mod tests {
         assert!(HifiSpec::new(request(4.0e6, AudioMode::Stereo)).is_err());
         assert!(HifiSpec::new(request(4.0e6, AudioMode::Left)).is_ok());
         assert!(HifiSpec::new(request(120.0e6, AudioMode::Stereo)).is_err());
+    }
+    /// A band given in pieces from its end, each with the start of the piece
+    /// before, measures as the band given whole.
+    #[test]
+    fn power_measures_a_band_in_pieces() {
+        let band: Vec<f32> = (0..30_000)
+            .map(|index| (0.37 * index as f32).sin() * (1.0 + 0.5 * (0.001 * index as f32).cos()))
+            .collect();
+        let power = || Power::new((625, 12), 400, 10, 500);
+        let edge = |index: i64| power().edge(index);
+        let expected: Vec<f32> = (10..510)
+            .map(|index| {
+                let part = &band[edge(index)..edge(index + 1)];
+                part.iter().map(|&value| value * value).sum::<f32>() / part.len() as f32
+            })
+            .collect();
+        let mut whole = power();
+        whole.take(0, &band);
+        assert_eq!(whole.finish(), expected);
+        for size in [53, 100, 4_096] {
+            let mut pieces = power();
+            let mut end = band.len();
+            while end > 0 {
+                let from = end.saturating_sub(size);
+                pieces.take(from, &band[from..(end + pieces.longest()).min(band.len())]);
+                end = from;
+            }
+            assert_eq!(pieces.finish(), expected, "pieces of {size}");
+        }
     }
 }
