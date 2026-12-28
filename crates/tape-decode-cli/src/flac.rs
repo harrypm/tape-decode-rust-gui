@@ -5,8 +5,10 @@
 //! symphonia's binary search; stdin can only skip forward by decoding.
 //!
 //! Given threads, the frames are read on a thread of their own and decode in
-//! batches on those, ahead of the reads, returning in stream order; without,
-//! both happen on the calling thread.
+//! batches on those, ahead of the reads, returning in stream order; a read
+//! of a block of RF instead has its batches decoded on that many threads
+//! straight into their places. Without threads, all of it happens on the
+//! calling thread.
 
 use std::collections::BTreeMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -28,7 +30,12 @@ use crate::reader::SampleSource;
 
 /// Samples a batch of frames holds at least, unless the stream ends first.
 const BATCH_SAMPLES: u64 = 1 << 16;
-
+/// A read of this many samples or more decodes into its place: a block of
+/// RF for the FM audio decoder, not a field of video.
+const WIDE_READ_SAMPLES: usize = 16 * BATCH_SAMPLES as usize;
+/// Threads such a read decodes on, at most: more only wait for the frames,
+/// which one thread reads.
+const DIRECT_THREADS: usize = 8;
 /// Decode `source` (a seekable file or a forward-only pipe) as a FLAC sample
 /// source, on `threads` threads of its own and one more reading its frames;
 /// 0 does both on the reading thread.
@@ -83,6 +90,11 @@ impl Frames {
         batch
     }
 
+    /// The samples the headers of `batch` state.
+    fn samples_of(batch: &[Packet]) -> usize {
+        batch.iter().map(|frame| frame.dur.get()).sum::<u64>() as usize
+    }
+
     /// The end of the samples: the failure that ended the frames, if one did.
     fn end_of_samples(&mut self) -> Result<bool> {
         match self.failure.take() {
@@ -113,9 +125,9 @@ impl FrameDecoder {
         })
     }
 
-    /// Append the samples of `frames` to `out`.
-    fn decode(&mut self, frames: &[Packet], out: &mut Vec<f32>) -> Result<()> {
-        let (shift, scale) = (self.shift, self.scale);
+    /// Decode `frames`, handing the samples of each to `take` as symphonia
+    /// scales them.
+    fn decode_each(&mut self, frames: &[Packet], mut take: impl FnMut(&[i32]) -> Result<()>) -> Result<()> {
         for frame in frames {
             let decoded = self.decoder.decode(frame).context("FLAC decode error")?;
             if decoded.frames() == 0 {
@@ -124,19 +136,47 @@ impl FrameDecoder {
             let GenericAudioBufferRef::S32(buf) = decoded else {
                 bail!("unexpected FLAC sample format (expected signed 32-bit)");
             };
-            let plane = buf.plane(0).expect("mono FLAC has one plane");
+            take(buf.plane(0).expect("mono FLAC has one plane"))?;
+        }
+        Ok(())
+    }
+
+    /// Append the samples of `frames` to `out`.
+    fn decode(&mut self, frames: &[Packet], out: &mut Vec<f32>) -> Result<()> {
+        let (shift, scale) = (self.shift, self.scale);
+        self.decode_each(frames, |plane| {
             out.extend(plane.iter().map(|&s| ((s >> shift) as f32) * scale));
+            Ok(())
+        })
+    }
+
+    /// Decode `frames` into `out`, as long as their headers state.
+    fn decode_into(&mut self, frames: &[Packet], out: &mut [f32]) -> Result<()> {
+        let (shift, scale) = (self.shift, self.scale);
+        let mut rest = out;
+        self.decode_each(frames, |plane| {
+            if plane.len() > rest.len() {
+                bail!("a FLAC frame holds more samples than its header states");
+            }
+            let (place, after) = std::mem::take(&mut rest).split_at_mut(plane.len());
+            for (sample, &s) in place.iter_mut().zip(plane) {
+                *sample = ((s >> shift) as f32) * scale;
+            }
+            rest = after;
+            Ok(())
+        })?;
+        if !rest.is_empty() {
+            bail!("a FLAC frame holds fewer samples than its header states");
         }
         Ok(())
     }
 }
-
 /// Where the frames are read and decoded.
 enum Decoding {
     /// Both on the reading thread.
-    Here { frames: Frames, decoder: Box<FrameDecoder> },
+    Here { frames: Box<Frames>, decoder: Box<FrameDecoder> },
     /// The frames read on a thread of their own, decoded on a pool's threads.
-    Pool(Pool),
+    Pool(Box<Pool>),
 }
 
 /// A batch of frames for a decoding thread, with a buffer for its samples.
@@ -176,14 +216,18 @@ struct Pool {
     /// before their turn.
     next: u64,
     early: BTreeMap<u64, Decoded>,
-    /// Sample buffers while no thread reads the frames.
+    /// While no thread reads the frames: the number after the last item
+    /// sent, and sample buffers.
+    sent: u64,
     spare: Vec<Vec<f32>>,
+    /// Decoders for the reads that decode into their place.
+    direct: Vec<FrameDecoder>,
     /// The end was taken: nothing more comes until a seek.
     ended: bool,
 }
 
 impl Pool {
-    fn new(frames: Frames, decoders: Vec<FrameDecoder>, depth: usize) -> Result<Self> {
+    fn new(frames: Frames, decoders: Vec<FrameDecoder>, direct: Vec<FrameDecoder>, depth: usize) -> Result<Self> {
         let (batch_tx, batch_rx) = channel::<Batch>();
         let batch_rx = Arc::new(Mutex::new(batch_rx));
         let (decoded_tx, decoded_rx) = channel();
@@ -219,14 +263,17 @@ impl Pool {
             depth,
             next: 0,
             early: BTreeMap::new(),
+            sent: 0,
             spare: Vec::new(),
+            direct,
             ended: false,
         })
     }
 
-    /// The next item in stream order, starting the framing thread if none runs.
+    /// The next item in stream order, starting the framing thread if none
+    /// runs and nothing it sent is left.
     fn receive(&mut self) -> Result<Decoded> {
-        if self.framing.is_none() {
+        if self.framing.is_none() && self.next == self.sent {
             self.start()?;
         }
         Ok(self.take())
@@ -274,24 +321,102 @@ impl Pool {
         }
     }
 
-    /// Stop the framing thread, dropping the batches in flight, and return
-    /// the frames.
-    fn stop(&mut self) -> &mut Frames {
+    /// Stop the framing thread. What it sent stays to be taken.
+    fn pause(&mut self) {
         if let Some(Framing { thread, buffers }) = self.framing.take() {
             drop(buffers);
             let (frames, sent) = thread.join().expect("the FLAC framing thread does not panic");
-            while self.next < sent {
-                if let Decoded::Samples(Ok(buffer)) = self.take() {
-                    self.spare.push(buffer);
-                }
-            }
             self.frames = Some(frames);
+            self.sent = sent;
+        }
+    }
+
+    /// Whether no thread reads the frames and nothing sent is left to take,
+    /// with frames still to come: a read can decode into its place.
+    fn at_rest(&self) -> bool {
+        self.framing.is_none() && self.next == self.sent && !self.ended
+    }
+
+    /// Decode the frames that follow straight into `out`, from its start: a
+    /// batch at a time on the threads of the direct decoders, while `out`
+    /// has room for a whole one. The first batch that does not fit goes to
+    /// `pending`, which is left empty otherwise. Returns the samples written
+    /// to `out`. The pool is [at rest](Self::at_rest).
+    fn read_direct(&mut self, out: &mut [f32], pending: &mut Vec<f32>) -> Result<usize> {
+        let frames = self.frames.as_mut().expect("the frames are here while no thread reads them");
+        pending.clear();
+        let threads = self.direct.len().min(out.len() / BATCH_SAMPLES as usize + 1);
+        // The failure of the earliest batch that had one.
+        let failed: Mutex<Option<(u64, anyhow::Error)>> = Mutex::new(None);
+        let (places, queue) = channel::<(u64, Vec<Packet>, &mut [f32])>();
+        let queue = Mutex::new(queue);
+        let mut written = 0;
+        let mut ended = false;
+        std::thread::scope(|scope| {
+            // Closed on the way out, which ends the decoding threads.
+            let places = places;
+            for decoder in &mut self.direct[..threads] {
+                let (queue, failed) = (&queue, &failed);
+                scope.spawn(move || loop {
+                    let next = queue.lock().expect("no decoding thread panics holding the queue").recv();
+                    let Ok((number, batch, place)) = next else { break };
+                    if let Err(error) = decoder.decode_into(&batch, place) {
+                        let mut failed = failed.lock().expect("no decoding thread panics holding the failure");
+                        if failed.as_ref().is_none_or(|(earliest, _)| number < *earliest) {
+                            *failed = Some((number, error));
+                        }
+                    }
+                });
+            }
+            let mut rest = out;
+            for number in 0.. {
+                if rest.is_empty() {
+                    break;
+                }
+                let batch = frames.next_batch();
+                if batch.is_empty() {
+                    ended = true;
+                    break;
+                }
+                let samples = Frames::samples_of(&batch);
+                if samples > rest.len() {
+                    pending.resize(samples, 0.0);
+                    places
+                        .send((number, batch, &mut pending[..]))
+                        .expect("the decoding threads take every batch");
+                    break;
+                }
+                let (place, after) = std::mem::take(&mut rest).split_at_mut(samples);
+                rest = after;
+                written += samples;
+                places.send((number, batch, place)).expect("the decoding threads take every batch");
+            }
+        });
+        if let Some((_, error)) = failed.into_inner().expect("no decoding thread panics holding the failure") {
+            return Err(error);
+        }
+        if ended {
+            self.ended = true;
+            if let Some(failure) = frames.failure.take() {
+                return Err(failure);
+            }
+        }
+        Ok(written)
+    }
+
+    /// Stop the framing thread, dropping the batches in flight, and return
+    /// the frames.
+    fn stop(&mut self) -> &mut Frames {
+        self.pause();
+        while self.next < self.sent {
+            if let Decoded::Samples(Ok(buffer)) = self.take() {
+                self.spare.push(buffer);
+            }
         }
         self.ended = false;
         self.frames.as_mut().expect("the frames are here once no thread reads them")
     }
 }
-
 impl Drop for Pool {
     fn drop(&mut self) {
         // Closing the buffers stops the framing thread, and closing the queue
@@ -370,14 +495,17 @@ impl FlacSource {
         };
         let decoding = if threads == 0 {
             Decoding::Here {
-                frames,
+                frames: Box::new(frames),
                 decoder: Box::new(FrameDecoder::new(&params, bits)?),
             }
         } else {
-            let decoders = (0..threads)
-                .map(|_| FrameDecoder::new(&params, bits))
-                .collect::<Result<Vec<_>>>()?;
-            Decoding::Pool(Pool::new(frames, decoders, 2 * threads)?)
+            let decoders = |count: usize| {
+                (0..count)
+                    .map(|_| FrameDecoder::new(&params, bits))
+                    .collect::<Result<Vec<_>>>()
+            };
+            let direct = decoders(threads.min(DIRECT_THREADS))?;
+            Decoding::Pool(Box::new(Pool::new(frames, decoders(threads)?, direct, 2 * threads)?))
         };
 
         Ok(Self {
@@ -453,6 +581,16 @@ impl SampleSource for FlacSource {
     fn read(&mut self, out: &mut [f32]) -> Result<usize> {
         let mut written = 0;
         while written < out.len() {
+            if let Decoding::Pool(pool) = &mut self.decoding {
+                if self.pending_pos == self.pending.len() && out.len() - written >= WIDE_READ_SAMPLES {
+                    // What a framing thread sent before is taken first.
+                    pool.pause();
+                    if pool.at_rest() {
+                        written += pool.read_direct(&mut out[written..], &mut self.pending)?;
+                        self.pending_pos = 0;
+                    }
+                }
+            }
             if !self.fill()? {
                 break;
             }
@@ -475,7 +613,7 @@ impl SampleSource for FlacSource {
             let frames = match &mut self.decoding {
                 Decoding::Here { frames, decoder } => {
                     decoder.decoder.reset();
-                    frames
+                    &mut **frames
                 }
                 Decoding::Pool(pool) => pool.stop(),
             };

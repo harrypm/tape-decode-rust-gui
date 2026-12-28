@@ -619,12 +619,13 @@ mod tests {
 
     /// Tone, noise, silence and full scale survive the encoder bit for bit,
     /// read on the reading thread and on threads of their own, from the start
-    /// and after seeks forward and back.
+    /// and after seeks forward and back, in reads long enough to decode into
+    /// their place and in shorter ones.
     #[test]
     fn flac_decodes_to_the_samples_written() {
         let path = temp_path("roundtrip.flac");
         let mut state = 0x1234_5678_9abc_def1u64;
-        let samples: Vec<f32> = (0..600_000)
+        let samples: Vec<f32> = (0..2_500_000)
             .map(|i| match i {
                 0..=5_999 => (0.6 * (i as f64 * 0.05).sin()) as f32,
                 6_000..=6_999 => 0.0,
@@ -667,6 +668,23 @@ mod tests {
             check(&decoded[..count], 123_457, threads);
             source.seek_samples(0).unwrap();
             let count = source.read(&mut decoded).unwrap();
+            check(&decoded[..count], 0, threads);
+            // A long read after a short one, with batches in flight.
+            source.seek_samples(0).unwrap();
+            let short = source.read(&mut decoded[..70_000]).unwrap();
+            let long = source.read(&mut decoded[short..]).unwrap();
+            check(&decoded[..short + long], 0, threads);
+            // Long reads that end inside a batch, then a short one.
+            source.seek_samples(0).unwrap();
+            let mut count = 0;
+            loop {
+                let end = (count + 1_200_000).min(decoded.len());
+                let got = source.read(&mut decoded[count..end]).unwrap();
+                count += got;
+                if got == 0 {
+                    break;
+                }
+            }
             check(&decoded[..count], 0, threads);
         }
         std::fs::remove_file(&path).unwrap();
