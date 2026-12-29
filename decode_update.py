@@ -1,9 +1,7 @@
 """Update check against the project's GitHub releases (stdlib only)."""
 from __future__ import annotations
 
-import json
 import re
-import urllib.request
 from typing import Optional
 
 from decode_version import VERSION
@@ -30,6 +28,11 @@ def is_newer(latest: str, current: str) -> bool:
 
 def check_for_update(timeout: float = 8.0) -> tuple[str, str]:
     """Return (latest_tag, release_url). Raises OSError/ValueError on failure."""
+    # Imported here: the network modules take a tenth of the launcher's
+    # opening time, and no check runs before the window is up.
+    import json
+    import urllib.request
+
     request = urllib.request.Request(
         LATEST_API,
         headers={"Accept": "application/vnd.github+json", "User-Agent": "decode-rust-gui"},
