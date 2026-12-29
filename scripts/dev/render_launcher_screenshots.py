@@ -133,7 +133,7 @@ window.tool_combo.setCurrentIndex(
     [tool.subcommand for tool in decode_launcher.TOOLS].index("list-profiles")
 )
 pump(0.5)
-window._launch_selected_tool()
+window._start_selected_tool()
 end = time.monotonic() + 60.0
 while window.log_panel.busy() and time.monotonic() < end:
     pump(0.1)

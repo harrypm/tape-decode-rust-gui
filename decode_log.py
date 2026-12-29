@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import codecs
+import ctypes
+import os
 import re
+import signal
 import time
+from collections import deque
 from pathlib import Path
 from typing import Mapping, NamedTuple, Optional
 
-from PyQt6.QtCore import QProcess, QProcessEnvironment, QTimer, pyqtSignal
+from PyQt6.QtCore import QProcess, QProcessEnvironment, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QTextCharFormat, QTextCursor
 from PyQt6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
-    QLabel,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -54,6 +57,11 @@ _LINE_END_RE = re.compile(r"(\r\n|\n|\r)")
 MAX_LINES = 50000
 # The longest unfinished sequence held back for the next piece of output.
 MAX_HELD = 256
+
+# What the panel's command is doing.
+IDLE = "idle"
+RUNNING = "running"
+PAUSED = "paused"
 
 
 class AnsiText:
@@ -133,13 +141,136 @@ def duration_text(seconds: float) -> str:
     return f"{seconds:.1f} s"
 
 
+def clock_text(seconds: float) -> str:
+    """Whole seconds as h:mm:ss, for a time that is shown while it runs."""
+    minutes, secs = divmod(int(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}"
+
+
+_VIDEO_PROGRESS_RE = re.compile(r"Decoded (\d+) fields so far in [\d.]+s \(([\d.]+) FPS\)")
+_VIDEO_END_RE = re.compile(r"Decode finished: (\d+) fields in [\d.]+s \(([\d.]+) FPS\)")
+_AUDIO_PROGRESS_RE = re.compile(r"Decoded (\d+:\d\d:\d\d)(?:\.\d+)? of audio, ([\d.]+) times real time")
+_AUDIO_END_RE = re.compile(
+    r"Decoded \d+ RF samples to \d+ frames \((\d+:\d\d:\d\d)(?:\.\d+)?\) in [\d.]+ s, ([\d.]+) times real time"
+)
+_FIELD_COUNT_RE = re.compile(rb'"numberOfSequentialFields"\s*:\s*(\d+)')
+
+# The stretch of running time a live field rate is taken over, in seconds,
+# and the shortest it is taken over.
+RATE_WINDOW = 6.0
+RATE_SHORTEST = 2.0
+# The end of the metadata file the field count is looked for in, in bytes.
+METADATA_TAIL = 8192
+
+
+class DecodeProgress:
+    """How far a running decode is, for the status label.
+
+    The decoder's log gives it: every 500 fields of a video decode, every ten
+    seconds of audio of an FM audio decode, and the totals at the end. Between
+    those lines a video decode's field count is read from its metadata file,
+    which the decoder keeps complete after every field, and the rate is taken
+    from how that count grows."""
+
+    def __init__(self, metadata_file: Optional[Path] = None) -> None:
+        self._metadata_file = metadata_file
+        self._fields: Optional[int] = None
+        self._rate = ""
+        self._audio = ""
+        self._ended = False
+        # (running time, fields) as polled, the newest last.
+        self._polled: deque[tuple[float, int]] = deque()
+
+    def line(self, text: str) -> bool:
+        """Take a line of the log. True when it told of the progress."""
+        match = _VIDEO_END_RE.search(text)
+        if match:
+            self._fields, self._rate, self._ended = int(match.group(1)), match.group(2), True
+            return True
+        match = _VIDEO_PROGRESS_RE.search(text)
+        if match:
+            self._fields = max(int(match.group(1)), self._fields or 0)
+            if not self._polled:
+                self._rate = match.group(2)
+            return True
+        match = _AUDIO_END_RE.search(text) or _AUDIO_PROGRESS_RE.search(text)
+        if match:
+            self._audio = f"{match.group(1)} of audio, {match.group(2)} times real time"
+            return True
+        return False
+
+    def poll(self, running_time: float) -> None:
+        """Read the field count the metadata file states, `running_time`
+        seconds into the decode (time it was paused not counted)."""
+        if self._metadata_file is None or self._ended:
+            return
+        try:
+            with open(self._metadata_file, "rb") as handle:
+                handle.seek(0, os.SEEK_END)
+                handle.seek(max(0, handle.tell() - METADATA_TAIL))
+                found = _FIELD_COUNT_RE.findall(handle.read())
+        except OSError:
+            return
+        if not found:
+            return
+        fields = int(found[-1])
+        self._fields = max(fields, self._fields or 0)
+        polled = self._polled
+        polled.append((running_time, fields))
+        while len(polled) > 2 and running_time - polled[1][0] >= RATE_WINDOW:
+            polled.popleft()
+        span = running_time - polled[0][0]
+        if span >= RATE_SHORTEST:
+            self._rate = f"{(fields - polled[0][1]) / span:.1f}"
+
+    def text(self) -> str:
+        """The progress in words, "" while nothing is known of it."""
+        if self._audio:
+            return self._audio
+        if self._fields is None:
+            return ""
+        return f"{self._fields} fields, {self._rate} FPS" if self._rate else f"{self._fields} fields"
+
+
+PROCESS_SUSPEND_RESUME = 0x0800
+
+
+def _hold_process(process_id: int, hold: bool) -> None:
+    """Suspend every thread of a process, or let them go on. Raises OSError
+    when the system refuses."""
+    if os.name != "nt":
+        os.kill(process_id, signal.SIGSTOP if hold else signal.SIGCONT)
+        return
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    ntdll = ctypes.WinDLL("ntdll")
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.OpenProcess.argtypes = (ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32)
+    kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+    handle = kernel32.OpenProcess(PROCESS_SUSPEND_RESUME, False, process_id)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        call = ntdll.NtSuspendProcess if hold else ntdll.NtResumeProcess
+        call.restype = ctypes.c_int32
+        call.argtypes = (ctypes.c_void_p,)
+        status = call(handle)
+    finally:
+        kernel32.CloseHandle(handle)
+    if status < 0:
+        raise OSError(f"the system refused (status {status & 0xFFFFFFFF:#010x})")
+
+
 class LogPanel(QWidget):
     """Runs one command at a time and shows its standard output and error as
-    they are written, colours kept. The text stays until it is cleared, so
-    one run can be read against the last."""
+    they are written, colours kept. The command can be paused, let go on and
+    stopped. The text stays until it is cleared, so one run can be read
+    against the last."""
 
-    # True when a command starts, False when it has ended.
-    runningChanged = pyqtSignal(bool)
+    # A command started, was paused, went on or ended.
+    stateChanged = pyqtSignal()
+    # A whole line the command wrote, colour sequences taken out.
+    lineWritten = pyqtSignal(str)
 
     def __init__(self) -> None:
         super().__init__()
@@ -148,18 +279,19 @@ class LogPanel(QWidget):
         self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
         # A carriage return was written: the next text replaces the line.
         self._line_returned = False
+        # The line being written, for `lineWritten`.
+        self._line = ""
         self._stopping = False
         self._started_at = 0.0
-        self._title = ""
+        self._ended_at: Optional[float] = None
+        self._paused_at: Optional[float] = None
+        self._paused_for = 0.0
         self._formats: dict[Style, QTextCharFormat] = {}
         self._folder = Path.home()
+        # How the last command ended, "" before any has: "finished with exit
+        # code 0", "stopped", "ended abnormally", "did not start".
+        self.outcome = ""
 
-        self.status_label = QLabel("No command has run yet.")
-        self.stop_button = QPushButton("Stop")
-        self.stop_button.setToolTip(
-            "End the running command now. The files it was writing are left unfinished."
-        )
-        self.stop_button.setEnabled(False)
         self.copy_button = QPushButton("Copy all")
         self.save_button = QPushButton("Save log…")
         self.clear_button = QPushButton("Clear")
@@ -169,11 +301,10 @@ class LogPanel(QWidget):
         self.view.setUndoRedoEnabled(False)
         self.view.setMaximumBlockCount(MAX_LINES)
         self.view.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
-        self.view.setPlaceholderText("The output of the launched command appears here.")
+        self.view.setPlaceholderText("The output of the started command appears here.")
 
         buttons = QHBoxLayout()
-        buttons.addWidget(self.status_label, 1)
-        buttons.addWidget(self.stop_button)
+        buttons.addStretch(1)
         buttons.addWidget(self.copy_button)
         buttons.addWidget(self.save_button)
         buttons.addWidget(self.clear_button)
@@ -182,17 +313,28 @@ class LogPanel(QWidget):
         layout.addLayout(buttons)
         layout.addWidget(self.view, 1)
 
-        self._clock = QTimer(self)
-        self._clock.setInterval(1000)
-        self._clock.timeout.connect(self._show_running)
-
-        self.stop_button.clicked.connect(self.stop)
         self.copy_button.clicked.connect(self._copy_all)
         self.save_button.clicked.connect(self._save)
         self.clear_button.clicked.connect(self.view.clear)
 
+    def state(self) -> str:
+        if self._process is None:
+            return IDLE
+        return RUNNING if self._paused_at is None else PAUSED
+
     def busy(self) -> bool:
         return self._process is not None
+
+    def running_time(self) -> float:
+        """Seconds the command has run, or ran: the time it was paused is not
+        counted."""
+        if self._paused_at is not None:
+            end = self._paused_at
+        elif self._ended_at is not None:
+            end = self._ended_at
+        else:
+            end = time.monotonic()
+        return end - self._started_at - self._paused_for
 
     def text(self) -> str:
         return self.view.toPlainText()
@@ -225,9 +367,12 @@ class LogPanel(QWidget):
         self._ansi = AnsiText()
         self._decoder.reset()
         self._line_returned = False
+        self._line = ""
         self._stopping = False
         self._started_at = time.monotonic()
-        self._title = Path(command[0]).name
+        self._ended_at = None
+        self._paused_at = None
+        self._paused_for = 0.0
         self._folder = Path(working_directory)
         if self.view.document().characterCount() > 1:
             self._write("\n", PLAIN)
@@ -237,10 +382,7 @@ class LogPanel(QWidget):
         # is waited for.
         process.readyReadStandardOutput.connect(self._read)
         process.finished.connect(self._on_finished)
-        self.stop_button.setEnabled(True)
-        self._clock.start()
-        self._show_running()
-        self.runningChanged.emit(True)
+        self.stateChanged.emit()
 
         with host_dll_search_path():
             process.start()
@@ -251,32 +393,46 @@ class LogPanel(QWidget):
             process.kill()
             process.deleteLater()
             self._process = None
-            self._clock.stop()
-            self.stop_button.setEnabled(False)
+            self._ended_at = time.monotonic()
+            self.outcome = "did not start"
             self._write(f"[decode-launcher] did not start: {reason}\n", FAILURE)
-            self.status_label.setText(f"{self._title} did not start")
-            self.runningChanged.emit(False)
+            self.stateChanged.emit()
             raise RuntimeError(f"{command[0]} did not start: {reason}")
 
+    def pause(self) -> None:
+        """Hold the running command where it is. Raises OSError when the
+        system refuses."""
+        if self.state() != RUNNING:
+            return
+        _hold_process(self._process.processId(), True)
+        self._paused_at = time.monotonic()
+        self._note("paused", NOTICE)
+        self.stateChanged.emit()
+
+    def resume(self) -> None:
+        """Let a paused command go on. Raises OSError when the system refuses."""
+        if self.state() != PAUSED:
+            return
+        _hold_process(self._process.processId(), False)
+        self._paused_for += time.monotonic() - self._paused_at
+        self._paused_at = None
+        self._note("resumed", NOTICE)
+        self.stateChanged.emit()
+
     def stop(self) -> None:
-        """End the running command."""
+        """End the command at once, running or paused."""
         if self._process is None:
             return
         self._stopping = True
-        self.stop_button.setEnabled(False)
         self._process.kill()
 
     def shutdown(self) -> None:
-        """End the running command and wait for it, as the window closes."""
+        """End the command and wait for it, as the window closes."""
         process = self._process
         if process is None:
             return
         self.stop()
         process.waitForFinished(5000)
-
-    def _show_running(self) -> None:
-        elapsed = duration_text(time.monotonic() - self._started_at)
-        self.status_label.setText(f"Running {self._title} for {elapsed}")
 
     def _read(self) -> None:
         if self._process is None:
@@ -288,29 +444,41 @@ class LogPanel(QWidget):
     def _show(self, text: str) -> None:
         for run, style in self._ansi.feed(text):
             self._write(run, style)
+            *whole, self._line = (self._line + run).split("\n")
+            for line in whole:
+                # What the line reads once its returns have replaced it.
+                self.lineWritten.emit(line.rstrip("\r").rsplit("\r", 1)[-1])
 
     def _on_finished(self, exit_code: int, exit_status: QProcess.ExitStatus) -> None:
         self._read()
         self._show(self._decoder.decode(b"", final=True))
+        if self._line:
+            self.lineWritten.emit(self._line)
+            self._line = ""
         process = self._process
         self._process = None
         process.deleteLater()
-        self._clock.stop()
-        self.stop_button.setEnabled(False)
+        self._ended_at = time.monotonic()
+        if self._paused_at is not None:
+            # Stopped while it was paused: the pause ends with it.
+            self._paused_for += self._ended_at - self._paused_at
+            self._paused_at = None
 
-        elapsed = duration_text(time.monotonic() - self._started_at)
         if self._stopping:
-            outcome, style = f"stopped after {elapsed}", FAILURE
+            self.outcome, style = "stopped", FAILURE
         elif exit_status == QProcess.ExitStatus.CrashExit:
-            outcome, style = f"ended abnormally after {elapsed}", FAILURE
+            self.outcome, style = "ended abnormally", FAILURE
         else:
-            outcome = f"finished with exit code {exit_code} after {elapsed}"
+            self.outcome = f"finished with exit code {exit_code}"
             style = NOTICE if exit_code == 0 else FAILURE
+        self._note(f"process {self.outcome} after {duration_text(self.running_time())}", style)
+        self.stateChanged.emit()
+
+    def _note(self, text: str, style: Style) -> None:
+        """A line of the launcher's own, started on a line of its own."""
         if self.view.document().lastBlock().length() > 1:
             self._write("\n", PLAIN)
-        self._write(f"[decode-launcher] process {outcome}\n", style)
-        self.status_label.setText(f"{self._title} {outcome}")
-        self.runningChanged.emit(False)
+        self._write(f"[decode-launcher] {text}\n", style)
 
     def _format(self, style: Style) -> QTextCharFormat:
         made = self._formats.get(style)

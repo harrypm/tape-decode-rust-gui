@@ -11,14 +11,15 @@ anything moved or a command is wrong.
 
 It then checks Decode HiFi: offered for the formats that record their FM
 audio with the video, it adds the HiFi decoder tab on the form's capture, and
-Launch starts that tab's decode with the video decode unless the tab says
+Start starts that tab's decode with the video decode unless the tab says
 otherwise. With `--capture`, a Video8, Hi8 or Betamax HiFi RF capture named
-for its format, Launch decodes its audio in the tab to the file
+for its format, Start decodes its audio in the tab to the file
 `tape-decode hifi-decode` writes.
 
-Last it checks the Log tab: a launched command runs with its output there,
-colour sequences taken out and a returned line replaced, one command at a
-time, and Stop ends it.
+Last it checks the Log tab and the transport: a started command runs with its
+output there, colour sequences taken out and a returned line replaced; Pause
+holds it and Resume lets it go on; Stop ends it, paused or not; the status
+label says how it stands and how far a decode is.
 
 Run from the repository root:
     QT_QPA_PLATFORM=offscreen python3 scripts/dev/check_launcher_layout.py [--capture FILE]
@@ -206,10 +207,10 @@ print("OK: HiFi options hidden for decode" if tool_ok else "FAIL: HiFi options s
 pick_tool(decode_launcher.HIFI_WINDOW_TOOL)
 pump(0.5)
 preview = window._preview_command(window._selected_tool())
-window._launch_selected_tool()
+window._start_selected_tool()
 pump(0.5)
 opened = window._hifi_window
-window._launch_selected_tool()
+window._start_selected_tool()
 pump(0.2)
 window_ok = (
     "HiFi-Decode window" in preview
@@ -267,7 +268,7 @@ tab_ok = (
 )
 print("OK: HiFi decoder tab on the form's capture" if tab_ok else "FAIL: HiFi decoder tab")
 
-# Launch starts the tab's decode with the video decode, or neither.
+# Start starts the tab's decode with the video decode, or neither.
 launched: list = []
 started: list = []
 start_command = window.log_panel.start
@@ -276,19 +277,19 @@ start_decode = panel.start_decode if panel is not None else None
 answer = [True]
 if panel is not None:
     panel.start_decode = lambda confirm_overwrite=True: started.append(confirm_overwrite) or answer[0]
-window._launch_selected_tool()
+window._start_selected_tool()
 together = (len(launched), started) == (1, [True]) and window.pages.currentWidget() is window.log_panel
 window.overwrite_check.setChecked(True)
 answer[0] = False
-window._launch_selected_tool()
+window._start_selected_tool()
 neither = (len(launched), started) == (1, [True, False]) and window.pages.currentIndex() == 1
 window.hifi_with_video_check.setChecked(False)
-window._launch_selected_tool()
+window._start_selected_tool()
 alone = (len(launched), started) == (2, [True, False]) and "HiFi decoder tab" not in window._preview_command(
     window._selected_tool()
 )
 launch_ok = together and neither and alone
-print("OK: Launch starts the HiFi decode with the video" if launch_ok else f"FAIL: launch with HiFi ({together} {neither} {alone})")
+print("OK: Start starts the HiFi decode with the video" if launch_ok else f"FAIL: start with HiFi ({together} {neither} {alone})")
 window.hifi_with_video_check.setChecked(True)
 window.overwrite_check.setChecked(False)
 if panel is not None:
@@ -334,14 +335,14 @@ print("OK: the tab follows the form" if follows else "FAIL: the tab does not fol
 
 decode_ok = True
 if args.capture is not None and panel is not None:
-    # Launch on a real capture: the tab writes the file tape-decode writes.
+    # Start on a real capture: the tab writes the file tape-decode writes.
     capture = str(args.capture.resolve())
     with tempfile.TemporaryDirectory(prefix="launcher_check_") as folder:
         window.input_edit.setText(capture)
         window.output_edit.setText(str(Path(folder, "tab")))
         pump(2.0)
         launched.clear()
-        window._launch_selected_tool()
+        window._start_selected_tool()
         end = time.monotonic() + 600.0
         notices: list = []
         panel.generic_message_box = lambda title, message, *rest, **more: notices.append(title)
@@ -367,7 +368,7 @@ if args.capture is not None and panel is not None:
             and written.read_bytes() == reference.read_bytes()
         )
         print(
-            f"OK: Launch decodes the capture's audio in the tab ({profile}, {written.stat().st_size} bytes)"
+            f"OK: Start decodes the capture's audio in the tab ({profile}, {written.stat().st_size} bytes)"
             if decode_ok
             else f"FAIL: decode in the tab ({profile}, {notices}, {panel.status_label.text()})"
         )
@@ -389,6 +390,46 @@ ansi_ok = (
 )
 print("OK: colour sequences taken out of the log" if ansi_ok else f"FAIL: colour sequences ({runs})")
 
+# A decode's progress: from the lines of its log, and between them from the
+# field count of the metadata file, whose growth gives the rate.
+with tempfile.TemporaryDirectory(prefix="launcher_check_") as folder:
+    metadata = Path(folder, "decode.tbc.json")
+    progress = decode_log.DecodeProgress(metadata)
+    said = [progress.text()]
+    progress.poll(0.0)  # no file yet
+    for at, fields in ((1.0, 20), (2.0, 40), (4.0, 100), (9.0, 250)):
+        metadata.write_text(
+            '{"fields":[{"seqNo":1}],"videoParameters":{"numberOfSequentialFields":%d,"fieldWidth":910}}' % fields
+        )
+        progress.poll(at)
+        said.append(progress.text())
+    took = progress.line("INFO tape_decode::writer: Decoded 500 fields so far in 12.716s (19.66 FPS)")
+    said.append(progress.text())
+    other = progress.line("INFO tape_decode::cli: RF sample rate 40 MHz taken from the FLAC header")
+    progress.line("INFO tape_decode::writer: Decode finished: 600 fields in 14.888s (20.15 FPS)")
+    said.append(progress.text())
+audio = decode_log.DecodeProgress()
+audio.line("INFO tape_decode::hifi: Decoded 0:01:10.000 of audio, 24.6 times real time")
+said.append(audio.text())
+audio.line("INFO tape_decode::hifi: Decoded 1635303424 RF samples to 7849456 frames (0:02:43.530) in 5.7 s, 28.7 times real time")
+said.append(audio.text())
+logged = decode_log.DecodeProgress()
+logged.line("INFO tape_decode::writer: Decoded 500 fields so far in 12.716s (19.66 FPS)")
+said.append(logged.text())
+progress_ok = took and not other and said == [
+    "",
+    "20 fields",
+    "40 fields",
+    "100 fields, 26.7 FPS",
+    "250 fields, 30.0 FPS",
+    "500 fields, 30.0 FPS",
+    "600 fields, 20.15 FPS",
+    "0:01:10 of audio, 24.6 times real time",
+    "0:02:43 of audio, 28.7 times real time",
+    "500 fields, 19.66 FPS",
+]
+print("OK: decode progress from the log and the metadata file" if progress_ok else f"FAIL: decode progress ({said})")
+
 # Message boxes cannot be answered here: they are recorded instead.
 boxes: list = []
 answers = {"question": decode_launcher.QMessageBox.StandardButton.No}
@@ -399,6 +440,8 @@ for kind in ("warning", "critical", "question"):
         staticmethod(lambda _parent, title, *rest, _kind=kind: boxes.append((_kind, title)) or answers.get(_kind)),
     )
 log = window.log_panel
+written: list = []
+log.lineWritten.connect(written.append)
 
 
 def wait_for_log(seconds: float) -> None:
@@ -407,12 +450,27 @@ def wait_for_log(seconds: float) -> None:
         pump(0.05)
 
 
-# Launch runs the selected tool with its output on the Log tab.
+def transport() -> tuple:
+    """Start, Pause and Stop enabled, Pause's text, the Log tab's text."""
+    return (
+        window.start_button.isEnabled(),
+        window.pause_button.isEnabled(),
+        window.stop_button.isEnabled(),
+        window.pause_button.text(),
+        window.tab_bar.tabText(window.pages.indexOf(log)),
+    )
+
+
+at_rest = (True, False, False, "Pause", "Log")
+idle_ok = transport() == at_rest and window.status_label.text() == "Ready"
+print("OK: nothing running: Start alone is enabled" if idle_ok else f"FAIL: transport at rest ({transport()}, {window.status_label.text()!r})")
+
+# Start runs the selected tool with its output on the Log tab.
 pick_tool("list-profiles")
 window.extra_args_edit.setText("")
 pump(0.3)
 window.tab_bar.setCurrentIndex(0)
-window._launch_selected_tool()
+window.start_button.click()
 wait_for_log(60.0)
 listed = log.text()
 run_ok = (
@@ -422,34 +480,35 @@ run_ok = (
     and listed.startswith("$ ")
     and "list-profiles" in listed.splitlines()[0]
     and "\nPAL_VHS\n" in listed
-    and "[decode-launcher] process finished with exit code 0" in listed
+    and "PAL_VHS" in written
+    and "[decode-launcher] process finished with exit code 0 after" in listed
     and "\x1b" not in listed
-    and "exit code 0" in log.status_label.text()
-    and not log.stop_button.isEnabled()
-    and window.tab_bar.tabText(1) == "Log"
+    and window.status_label.text().startswith("Finished with exit code 0 after ")
+    and transport() == at_rest
 )
 print(
-    "OK: Launch runs list-profiles on the Log tab"
+    "OK: Start runs list-profiles on the Log tab"
     if run_ok
-    else f"FAIL: list-profiles on the Log tab ({boxes}, {listed[-300:]!r})"
+    else f"FAIL: list-profiles on the Log tab ({boxes}, {transport()}, {window.status_label.text()!r}, {listed[-300:]!r})"
 )
 
 # A command that fails says so; the text of the run before it stays.
 window.extra_args_edit.setText("--no-such-option")
 pump(0.3)
-window._launch_selected_tool()
+window.start_button.click()
 wait_for_log(60.0)
 failed_ok = (
     not boxes
     and "\nPAL_VHS\n" in log.text()
     and "--no-such-option" in log.text()
-    and "process finished with exit code 2" in log.text()
+    and "process finished with exit code 2 after" in log.text()
     and "\x1b" not in log.text()
+    and window.status_label.text().startswith("Finished with exit code 2 after ")
 )
 print(
     "OK: a failing command reports its exit code"
     if failed_ok
-    else f"FAIL: failing command ({boxes}, {log.text()[-300:]!r})"
+    else f"FAIL: failing command ({boxes}, {window.status_label.text()!r}, {log.text()[-300:]!r})"
 )
 window.extra_args_edit.setText("")
 
@@ -461,12 +520,19 @@ try:
     )
     missing_ok = False
 except RuntimeError:
-    missing_ok = not log.busy() and "did not start" in log.text() and "did not start" in log.status_label.text()
+    missing_ok = (
+        not log.busy()
+        and "did not start" in log.text()
+        and window.status_label.text() == "Did not start"
+        and transport() == at_rest
+    )
 print("OK: a program that is not there does not start" if missing_ok else f"FAIL: missing program ({log.text()!r})")
 
 # Standard output and error are shown as they are written: a returned line is
-# replaced and colours are taken out. Stop ends the command.
+# replaced and colours are taken out. The command then reports a decode's
+# progress and counts on, ten lines a second.
 log.clear_button.click()
+written.clear()
 writer = r"""
 import sys, time
 out, err = sys.stdout.buffer, sys.stderr.buffer
@@ -476,47 +542,89 @@ out.flush(); time.sleep(0.3)
 err.write(b'on standard error\n'); err.flush(); time.sleep(0.3)
 out.write(b'10 %\r'); out.flush(); time.sleep(0.3)
 out.write(b'20 %\r'); out.flush(); time.sleep(0.3)
-out.write(b'waiting'); out.flush(); time.sleep(120)
+out.write(b'waiting\n')
+out.write(b'INFO tape_decode::writer: Decoded 500 fields so far in 12.716s (19.66 FPS)\n'); out.flush()
+for count in range(3000):
+    out.write(b'tick %d\n' % count); out.flush(); time.sleep(0.1)
 """
-log.start([sys.executable, "-c", writer], Path.cwd(), dict(os.environ), "writer")
+window._progress = decode_log.DecodeProgress()
+# A virtual environment's python is, on Windows, a stub that runs the real
+# one as its child. The command is the real one: one process, as a decode is.
+python = getattr(sys, "_base_executable", None) or sys.executable
+log.start([python, "-c", writer], Path.cwd(), dict(os.environ), "writer")
+
+
+def ticks() -> int:
+    return sum(1 for line in log.text().splitlines() if line.startswith("tick "))
+
+
 end = time.monotonic() + 30.0
-while "waiting" not in log.text() and time.monotonic() < end:
+while ticks() < 3 and time.monotonic() < end:
     pump(0.05)
 shown = log.text()
+status = window.status_label.text()
 running_ok = (
     log.busy()
-    and shown.splitlines()[2:] == ["second", "red caf\u00e9", "on standard error", "waiting"]
-    and log.stop_button.isEnabled()
-    and window.tab_bar.tabText(1) == "Log (running)"
-    and log.status_label.text().startswith("Running ")
+    and shown.splitlines()[2:6] == ["second", "red caf\u00e9", "on standard error", "waiting"]
+    and written[:4] == ["second", "red caf\u00e9", "on standard error", "waiting"]
+    and transport() == (False, True, True, "Pause", "Log (running)")
+    and status.startswith("Running 0:00:0")
+    and status.endswith(", 500 fields, 19.66 FPS")
 )
-print("OK: output shown as it is written" if running_ok else f"FAIL: output as written ({shown!r})")
+print("OK: output shown as it is written" if running_ok else f"FAIL: output as written ({transport()}, {status!r}, {shown!r})")
 
-# One command at a time: another launch is refused, and closing asks first.
-window.tab_bar.setCurrentIndex(0)
-window._launch_selected_tool()
-refused_ok = boxes == [("warning", "Command still running")] and window.pages.currentWidget() is log and log.busy()
+# Pause holds the command: nothing more is written and its time stands still.
+window.pause_button.click()
+pump(0.5)
+held_ticks, held_time = ticks(), log.running_time()
+pump(1.5)
+paused_ok = (
+    not boxes
+    and log.busy()
+    and ticks() == held_ticks
+    and log.running_time() == held_time
+    and transport() == (False, True, True, "Resume", "Log (paused)")
+    and window.status_label.text().startswith("Paused at 0:00:0")
+    and "[decode-launcher] paused" in log.text()
+)
+print("OK: Pause holds the command" if paused_ok else f"FAIL: Pause ({boxes}, {held_ticks} then {ticks()} ticks, {transport()}, {window.status_label.text()!r})")
+
+# Closing asks before it ends the command, and No leaves it be.
 window.close()
 pump(0.2)
-refused_ok = (
-    refused_ok
-    and boxes[1:] == [("question", "Command still running")]
-    and window.isVisible()
-    and log.busy()
-)
-print("OK: one command at a time" if refused_ok else f"FAIL: one command at a time ({boxes})")
+asked_ok = boxes == [("question", "Command still running")] and window.isVisible() and log.busy()
+print("OK: closing asks before it ends the command" if asked_ok else f"FAIL: closing with a command running ({boxes})")
 
-log.stop_button.click()
+# Resume lets it go on.
+window.pause_button.click()
+end = time.monotonic() + 10.0
+while ticks() < held_ticks + 3 and time.monotonic() < end:
+    pump(0.05)
+resumed_ok = (
+    ticks() >= held_ticks + 3
+    and log.running_time() > held_time
+    and transport() == (False, True, True, "Pause", "Log (running)")
+    and "[decode-launcher] resumed" in log.text()
+)
+print("OK: Resume lets it go on" if resumed_ok else f"FAIL: Resume ({held_ticks} then {ticks()} ticks, {transport()})")
+
+# Stop ends the command, also while it is paused.
+window.pause_button.click()
+pump(0.3)
+window.stop_button.click()
 wait_for_log(30.0)
 stopped_ok = (
     not log.busy()
     and "[decode-launcher] process stopped after" in log.text()
-    and "stopped after" in log.status_label.text()
-    and window.tab_bar.tabText(1) == "Log"
-    and not log.stop_button.isEnabled()
+    and window.status_label.text().startswith("Stopped after ")
+    and window.status_label.text().endswith(", 500 fields, 19.66 FPS")
+    and transport() == at_rest
 )
-print("OK: Stop ends the command" if stopped_ok else f"FAIL: Stop ({log.text()[-200:]!r})")
-log_ok = ansi_ok and run_ok and failed_ok and missing_ok and running_ok and refused_ok and stopped_ok
+print("OK: Stop ends a paused command" if stopped_ok else f"FAIL: Stop ({transport()}, {window.status_label.text()!r}, {log.text()[-200:]!r})")
+log_ok = (
+    ansi_ok and progress_ok and idle_ok and run_ok and failed_ok and missing_ok
+    and running_ok and paused_ok and asked_ok and resumed_ok and stopped_ok
+)
 
 window.close()
 sys.exit(

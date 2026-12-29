@@ -14,7 +14,7 @@ from typing import Optional
 
 import decode_detect
 import decode_update
-from decode_log import LogPanel
+from decode_log import IDLE, PAUSED, RUNNING, DecodeProgress, LogPanel, clock_text, duration_text
 from decode_version import VERSION
 from decode_runtime import (
     MICROARCH_AUTO,
@@ -91,7 +91,7 @@ TOOLS = [
     ToolSpec(
         label="tape-decode decode (guided)",
         subcommand="decode",
-        notes="Builds a decode command from the form fields and runs it, with its output on the Log tab.",
+        notes="Builds a decode command from the form fields; Start runs it, with its output on the Log tab.",
     ),
     ToolSpec(
         label="tape-decode hifi-decode (guided)",
@@ -127,8 +127,10 @@ TOOLS = [
     ),
 ]
 
-# The name of the tab with the launched command's output.
+# The name of the tab with the started command's output.
 LOG_TAB = "Log"
+# The widest text the status label shows; the label keeps this width.
+STATUS_WIDEST = "Finished with exit code 0 after 99 h 59 min 59 s, 9999999 fields, 999.99 FPS"
 
 INPUT_FORMATS = ["u8", "s8", "s16le", "u16le", "f32le", "flac"]
 DEFAULT_PROFILE = "PAL_VHS"
@@ -801,7 +803,7 @@ class DecodeLauncherWindow(QWidget):
         self.hifi_with_video_check = QCheckBox("Decode with the video")
         self.hifi_with_video_check.setChecked(True)
         self.hifi_with_video_check.setToolTip(
-            "Ticked, Launch starts this HiFi decode together with the video decode.\n"
+            "Ticked, Start runs this HiFi decode together with the video decode.\n"
             "Unticked, start it here with Play or Preview."
         )
         # The HiFi decoder tab: its page, the HiFi-Decode panel on it, and what
@@ -817,7 +819,26 @@ class DecodeLauncherWindow(QWidget):
         self.command_preview = QLineEdit("")
         self.command_preview.setReadOnly(True)
 
-        self.launch_button = QPushButton("Launch selected tool")
+        self.start_button = QPushButton("Start")
+        self.start_button.setToolTip("Run the selected tool. Its output is shown on the Log tab.")
+        self.pause_button = QPushButton("Pause")
+        self.pause_button.setToolTip(
+            "Hold the running command where it is, then let it go on.\n"
+            "The memory it uses stays in use while it is held."
+        )
+        self.stop_button = QPushButton("Stop")
+        self.stop_button.setToolTip(
+            "End the running command at once.\n"
+            "A video decode's files keep the fields written up to then."
+        )
+        # What the started command is doing, at the right of the tab bar.
+        self.status_label = QLabel("")
+        self.status_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.status_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._progress: Optional[DecodeProgress] = None
+        self._status_timer = QTimer(self)
+        self._status_timer.setInterval(1000)
+        self._status_timer.timeout.connect(self._on_status_tick)
         self.launch_tbc_tools_button = QPushButton("Launch tbc-analyse")
         self.close_button = QPushButton("Close")
 
@@ -853,6 +874,7 @@ class DecodeLauncherWindow(QWidget):
         self._build_layout()
         self._wire_events()
         self._refresh_tool_state()
+        self._refresh_status()
 
         QTimer.singleShot(0, self._refresh_profiles)
 
@@ -986,12 +1008,14 @@ class DecodeLauncherWindow(QWidget):
         launch_layout.addWidget(self.command_preview, 14, 1, 1, 3)
 
         action_row = QHBoxLayout()
-        action_row.addWidget(self.launch_button)
+        action_row.addWidget(self.start_button)
+        action_row.addWidget(self.pause_button)
+        action_row.addWidget(self.stop_button)
         action_row.addWidget(self.launch_tbc_tools_button)
         action_row.addWidget(self.close_button)
 
         # The form is the first page and the Log, with the output of the
-        # launched command, the last; Decode HiFi adds the HiFi decoder tab
+        # started command, the last; Decode HiFi adds the HiFi decoder tab
         # between them.
         # The form keeps its height at the top of its page; the other tabs
         # take whatever height the window is given.
@@ -1009,10 +1033,22 @@ class DecodeLauncherWindow(QWidget):
         self.pages.addWidget(form_page)
         self.pages.addWidget(self.log_panel)
         self.tab_bar.currentChanged.connect(self.pages.setCurrentIndex)
-        self.log_panel.runningChanged.connect(self._on_log_running)
+        self.log_panel.stateChanged.connect(self._on_log_state)
+        self.log_panel.lineWritten.connect(self._on_log_line)
+
+        # The status label lies over the empty right end of the tab bar.
+        self.status_label.setFixedWidth(
+            self.status_label.fontMetrics().horizontalAdvance(STATUS_WIDEST) + 12
+        )
+        tab_row = QGridLayout()
+        tab_row.setContentsMargins(0, 0, 0, 0)
+        tab_row.addWidget(self.tab_bar, 0, 0)
+        tab_row.addWidget(
+            self.status_label, 0, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
 
         root.setMenuBar(self._build_menu_bar())
-        root.addWidget(self.tab_bar)
+        root.addLayout(tab_row)
         root.addWidget(self.pages, 1)
         root.addLayout(action_row)
         self.setLayout(root)
@@ -1131,7 +1167,9 @@ class DecodeLauncherWindow(QWidget):
         self.params_file_browse_button.clicked.connect(self._browse_params_file)
         self.microarch_combo.currentIndexChanged.connect(self._refresh_tool_state)
         self.microarch_locate_button.clicked.connect(self._locate_level_binary)
-        self.launch_button.clicked.connect(self._launch_selected_tool)
+        self.start_button.clicked.connect(self._start_selected_tool)
+        self.pause_button.clicked.connect(self._pause_or_resume)
+        self.stop_button.clicked.connect(self.log_panel.stop)
         self.launch_tbc_tools_button.clicked.connect(self._launch_tbc_tools)
         self.close_button.clicked.connect(self.close)
         self.setWindowTitle(f"Decode Launcher {VERSION}")
@@ -1266,6 +1304,7 @@ class DecodeLauncherWindow(QWidget):
 
         self.command_preview.setText(self._preview_command(tool))
         self.tool_combo.setToolTip(tool.notes)
+        self._refresh_transport()
         detected = list(self._detected_fields)
         if self._detected_profile:
             detected.insert(0, f"profile {self._detected_profile}")
@@ -2047,7 +2086,7 @@ class DecodeLauncherWindow(QWidget):
                 panel.file_output_textbox.setText(output)
 
     def _hifi_starts_with_video(self) -> bool:
-        """Whether launching the video decode also starts the HiFi decoder tab."""
+        """Whether starting the video decode also starts the HiFi decoder tab."""
         return (
             self._is_decode_tool()
             and self._hifi_page is not None
@@ -2064,7 +2103,7 @@ class DecodeLauncherWindow(QWidget):
                 self,
                 "HiFi decoder",
                 "The HiFi decoder tab is still decoding.\n"
-                "Stop it there, or untick Decode with the video to launch the video decode alone.",
+                "Stop it there, or untick Decode with the video to start the video decode alone.",
             )
             return False
         self._give_hifi_panel()
@@ -2090,9 +2129,62 @@ class DecodeLauncherWindow(QWidget):
             self._hifi_panel.shutdown()
         super().closeEvent(event)
 
-    def _on_log_running(self, running: bool) -> None:
+    def _refresh_transport(self) -> None:
+        """Start, Pause and Stop as the Log tab's command stands. The
+        HiFi-Decode window opens whatever runs."""
+        state = self.log_panel.state()
+        opens_window = self._selected_tool().subcommand == HIFI_WINDOW_TOOL
+        self.start_button.setEnabled(state == IDLE or opens_window)
+        self.pause_button.setEnabled(state != IDLE)
+        self.pause_button.setText("Resume" if state == PAUSED else "Pause")
+        self.stop_button.setEnabled(state != IDLE)
+
+    def _on_log_state(self) -> None:
+        state = self.log_panel.state()
         index = self.pages.indexOf(self.log_panel)
-        self.tab_bar.setTabText(index, f"{LOG_TAB} (running)" if running else LOG_TAB)
+        self.tab_bar.setTabText(index, LOG_TAB if state == IDLE else f"{LOG_TAB} ({state})")
+        if state == RUNNING:
+            self._status_timer.start()
+        else:
+            self._status_timer.stop()
+        self._refresh_transport()
+        self._refresh_status()
+
+    def _on_log_line(self, line: str) -> None:
+        if self._progress is not None and self._progress.line(line):
+            self._refresh_status()
+
+    def _on_status_tick(self) -> None:
+        if self._progress is not None:
+            self._progress.poll(self.log_panel.running_time())
+        self._refresh_status()
+
+    def _refresh_status(self) -> None:
+        """The status label: what the command is doing, for how long, and how
+        far a decode is."""
+        log = self.log_panel
+        state = log.state()
+        if state == RUNNING:
+            status = f"Running {clock_text(log.running_time())}"
+        elif state == PAUSED:
+            status = f"Paused at {clock_text(log.running_time())}"
+        elif log.outcome == "did not start":
+            status = "Did not start"
+        elif log.outcome:
+            status = f"{log.outcome.capitalize()} after {duration_text(log.running_time())}"
+        else:
+            status = "Ready"
+        progress = self._progress.text() if self._progress is not None else ""
+        self.status_label.setText(f"{status}, {progress}" if progress else status)
+
+    def _pause_or_resume(self) -> None:
+        try:
+            if self.log_panel.state() == PAUSED:
+                self.log_panel.resume()
+            else:
+                self.log_panel.pause()
+        except OSError as exc:
+            QMessageBox.warning(self, "Pause failed", str(exc))
 
     def _open_hifi_window(self) -> None:
         """Show the HiFi-Decode window with the form's capture. One window is
@@ -2115,7 +2207,7 @@ class DecodeLauncherWindow(QWidget):
         window.raise_()
         window.activateWindow()
 
-    def _launch_selected_tool(self) -> None:
+    def _start_selected_tool(self) -> None:
         tool = self._selected_tool()
         if tool.subcommand == HIFI_WINDOW_TOOL:
             self._open_hifi_window()
@@ -2135,21 +2227,16 @@ class DecodeLauncherWindow(QWidget):
             QMessageBox.critical(self, "Invalid arguments", str(exc))
             return
 
-        if self.log_panel.busy():
-            self.tab_bar.setCurrentIndex(self.pages.indexOf(self.log_panel))
-            QMessageBox.warning(
-                self,
-                "Command still running",
-                "The command on the Log tab is still running.\n"
-                "Wait for it to end, or stop it there, before launching another.",
-            )
-            return
-
         # Both decodes start, or neither.
         with_hifi = self._hifi_starts_with_video()
         if with_hifi and not self._start_hifi_with_video():
             return
 
+        # A video decode's field count is read from its metadata file.
+        metadata_file = None
+        if tool.subcommand == "decode" and "--metadata-out" in command:
+            metadata_file = working_directory / command[command.index("--metadata-out") + 1]
+        self._progress = DecodeProgress(metadata_file)
         self.tab_bar.setCurrentIndex(self.pages.indexOf(self.log_panel))
         try:
             self.log_panel.start(
@@ -2161,7 +2248,7 @@ class DecodeLauncherWindow(QWidget):
         except Exception as exc:
             if with_hifi:
                 self._hifi_panel.on_stop_clicked()
-            QMessageBox.critical(self, "Launch failed", str(exc))
+            QMessageBox.critical(self, "Start failed", str(exc))
 
 
 def _apply_fusion_dark_mode(app: QApplication) -> None:

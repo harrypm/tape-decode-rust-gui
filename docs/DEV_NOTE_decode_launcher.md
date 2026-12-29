@@ -10,7 +10,7 @@ and updated. User-facing behaviour is in the README ("Decode Launcher GUI").
 |---|---|---|
 | `decode.py` | Entry point / dispatcher: no args or a launcher alias opens the GUI, `--selftest` runs the self-test, anything else is passed to `tape-decode`. | no |
 | `decode_launcher.py` | The window: form, `ProfileSelector`, menu bar, command building, launching on the Log tab, update-check UI. | yes |
-| `decode_log.py` | The Log tab (`LogPanel`): runs the launched command as a child process and shows its output; `AnsiText` takes the colour sequences out of it. | yes |
+| `decode_log.py` | The Log tab (`LogPanel`): runs the started command as a child process, shows its output, pauses, resumes and stops it; `AnsiText` takes the colour sequences out of the output, `DecodeProgress` reads how far a decode is. | yes |
 | `decode_hifi_gui.py` | The HiFi-Decode window: its controls, the `hifi-decode` command they make, running, pausing and stopping the decoder, the audio preview, the response plot. Also runs alone (`python3 decode_hifi_gui.py [capture]`). | yes |
 | `decode_detect.py` | Profile-name split/join, display labels and ordering for System / Format / Speed, field rate per system, file-name detection. | no |
 | `decode_runtime.py` | `tape-decode` binary resolution (bundle, microarch levels from the CPU's real level), Qt environment isolation, profile listing, composite-profile and FM audio probes, the auto MT distance model, available memory, FLAC STREAMINFO parsing. | no |
@@ -158,7 +158,7 @@ which keeps the form's minimum width at the video form's.
 `decode_hifi_gui.py` is laid out like vhs-decode's HiFi-Decode GUI and runs
 `tape-decode hifi-decode`. The tool `tape-decode hifi-decode (HiFi-Decode
 window)` is a `ToolSpec` whose subcommand, `HIFI_WINDOW_TOOL`, is no
-command: `_launch_selected_tool` and **File → Open HiFi-Decode window** call
+command: `_start_selected_tool` and **File → Open HiFi-Decode window** call
 `_open_hifi_window`, which keeps one window (`_hifi_window`) and hands it
 the form's capture unless it is decoding.
 
@@ -244,21 +244,22 @@ beside the detect checkbox.
   format and TV standard of the profile, a typed sample rate and the audio
   file of the output base, each when it changes (`_hifi_given`), so a value
   set on the tab afterwards stays. Nothing is handed over during a decode.
-- `_launch_selected_tool` starts the panel's decode (`start_decode`) before
+- `_start_selected_tool` starts the panel's decode (`start_decode`) before
   the video decode on the Log tab, and neither when the panel did not start.
   A video decode that does not start stops the panel again. The launcher's
   `closeEvent` ends a running panel decode with its file finished.
 
 `check_launcher_layout.py` checks the offer, the tab and the launch, and with
-`--capture FILE` (a Video8, Hi8 or Betamax HiFi capture) that Launch decodes
+`--capture FILE` (a Video8, Hi8 or Betamax HiFi capture) that Start decodes
 the audio in the tab to the file the CLI writes.
 
-## Log tab
+## Log tab, Start / Pause / Stop and the status
 
-Launch runs the selected tool's command as a child process of the launcher
+Start runs the selected tool's command as a child process of the launcher
 and shows what it writes on the Log tab (`decode_log.LogPanel`), the same on
 Windows, macOS and Linux. No terminal emulator, `cmd.exe` or AppleScript is
-involved.
+involved, so the launcher's own Start, Pause and Stop are how a command is
+run, held and ended.
 
 - `LogPanel.start` runs the command with `QProcess`: standard output and
   standard error merged into one stream, standard input the null device (a
@@ -266,12 +267,43 @@ involved.
   environment `child_environment` gives with the selected level's exports,
   and `host_dll_search_path` around the start as for every child of a frozen
   Windows bundle. It waits for the start, so a program that is missing
-  raises there and Launch reports it; the signals are connected before the
+  raises there and Start reports it; the signals are connected before the
   start, since a short command can end inside that wait.
-- One command runs at a time. `_launch_selected_tool` refuses a second with a
-  message, and `closeEvent` asks before it ends a running one: the command
-  is a child and goes with the launcher. `runningChanged` renames the tab
-  **Log (running)**.
+- One command runs at a time: `_refresh_transport` enables Start only while
+  none does (and for the HiFi-Decode window tool, which opens a window
+  whatever runs), and Pause and Stop only while one does. `closeEvent` asks
+  before it ends a running one: the command is a child and goes with the
+  launcher. `LogPanel.state()` is `IDLE`, `RUNNING` or `PAUSED`;
+  `stateChanged` renames the tab **Log (running)** / **Log (paused)** and
+  refreshes the buttons and the status.
+- **Pause** suspends the process and **Resume** lets it go on
+  (`_hold_process`): `SIGSTOP` / `SIGCONT` on Linux and macOS,
+  `NtSuspendProcess` / `NtResumeProcess` through `ctypes` on Windows. A
+  suspended decode uses no processor time and writes nothing; its memory
+  stays allocated. `running_time()` leaves the paused time out. It acts on
+  the one process the launcher started, which is the decoder in every
+  bundle and whenever a built `tape-decode` is found; run from source on
+  Windows without one, the command is `cargo run`, and Pause and Stop then
+  act on cargo, not on the decoder cargo started (on Linux and macOS cargo
+  becomes the decoder).
+- **Stop** kills the process, paused or not. `tape-decode decode` appends to
+  its `.tbc` files and rewrites the end of its `.tbc.json` after every
+  field, so what a stopped video decode leaves is a whole number of fields
+  with metadata that matches (checked: 169 fields in each of the three
+  files of a Video8 decode stopped part of the way). What a stopped
+  `hifi-decode` leaves of its audio file has not been checked; the HiFi
+  decoder tab and the HiFi-Decode window stop their own decode by closing
+  its standard input, which finishes the file.
+- The status label lies over the empty right end of the tab bar (both in one
+  cell of a grid) with a fixed width, so its text never moves anything.
+  `_refresh_status` writes it from the panel's state, `running_time()` and
+  `outcome`, and from `decode_log.DecodeProgress`: the decoder's log lines
+  (`lineWritten`: every 500 fields, every ten seconds of audio, the totals
+  at the end) and, between them, once a second (`_status_timer`), the
+  `numberOfSequentialFields` of the metadata file's last 8 KiB, whose growth
+  over the last six seconds of running time is the live FPS. A multithreaded
+  decode writes in bursts, so the live rate swings around the true one; the
+  final figure is the decoder's own.
 - Output is decoded as UTF-8 by an incremental decoder (a character cut by
   the end of a read is finished by the next) and passed through `AnsiText`,
   which turns SGR colour sequences into text formats (the eight colours and
@@ -284,16 +316,14 @@ involved.
   keeps the last `MAX_LINES` lines and follows the output while it shows the
   end. Each run adds the command line, the working directory and, when it
   ends, `process finished with exit code N after T`, `stopped` or `ended
-  abnormally`; earlier runs stay until **Clear**.
-- **Stop** kills the process: `tape-decode` has no handler that would finish
-  its files on a signal, so a stopped decode leaves what a decode ended with
-  Ctrl+C in a terminal left. (The HiFi decoder tab and the HiFi-Decode window
-  stop their own decode by closing its standard input, which finishes the
-  file.)
+  abnormally`; a pause and its end are noted between them. Earlier runs stay
+  until **Clear**.
 
-`check_launcher_layout.py` checks the colour sequences, a `list-profiles` run
-through Launch, a failing command's exit code, a program that is not there,
-output arriving in pieces on both streams, the one-command rule and Stop.
+`check_launcher_layout.py` checks the colour sequences, `DecodeProgress`, a
+`list-profiles` run through Start, a failing command's exit code, a program
+that is not there, output arriving in pieces on both streams, Pause (nothing
+written, time standing still), Resume, the question on closing, Stop of a
+paused command, and the buttons, tab name and status label at each step.
 The self-test runs `list-profiles` on a `LogPanel`, which proves the child
 process and its pipes inside each bundle.
 
