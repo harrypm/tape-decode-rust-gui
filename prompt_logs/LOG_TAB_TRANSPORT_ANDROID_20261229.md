@@ -120,8 +120,98 @@ SSH stopped answering for some minutes.
   three test threads, with `oom_score_adj` 1000 so that they would be
   killed first. No further OOM kill.
 
+## Opening time of the launcher (prompt 4)
+
+Prompt, about 08:40: "It optimizes graphical window opening time on desktop,
+I want it to open as fast as possible instead of the laggy, current opening
+speed without it actually even doing anything." Taken as: make the
+launcher's window open as fast as possible on the desktop platforms.
+
+Commits: 01fe4b1 (update check imports its network modules when it runs),
+e1e428b (folder bundles with only the Qt in use; console window hidden on
+Windows; icon files bundled where the lookup finds them).
+
+Where the time went (Windows, EXE of 84a8501):
+
+- Run from source the window is up after 0.28 s off-screen, 0.39 s on the
+  real display (imports 0.13 s, window 0.10 s, show and first paint 0.12 s).
+- The single-file EXE took 3.5 to 3.8 s to the window. It unpacks 259 MB in
+  3,612 files into `%TEMP%\_MEIxxxxx` on every start and deletes them on
+  exit; 143 MB of that is `PyQt6\Qt6\bin`, most of it never loaded.
+
+Test bundles (time to the visible Qt window, 4 runs each):
+
+| Bundle | Size | Window after |
+|---|---|---|
+| single file, all of Qt (as released) | 102 MB EXE, 259 MB unpacked | 3.6 s |
+| single file, Qt in use only | 59 MB EXE | 1.5 s |
+| folder, all of Qt | 262 MB in 3,613 files | 0.47 s |
+| folder, Qt in use only (chosen) | 149 MB in 242 files | 0.46 s |
+
+Old against new on each platform, each built from the same sources on the
+same machine:
+
+| | Old | New |
+|---|---|---|
+| Windows 10, window | 3.6 s | 0.44 to 0.46 s (1.8 s the first time after the files are written) |
+| Linux, window, Ubuntu 24.04 container on a virtual display | 2.84 to 3.06 s | 0.23 to 0.31 s |
+| Linux AppImage, `list-profiles` through it | 3.36 s | 0.44 s |
+| macOS 15 Intel, window on the Mini's display | 6.0 s | 0.56 s |
+| Windows ZIP / installer | 101 MB / not measured | 61 MB / 40 MB |
+| AppImage / .deb | 146 / 144 MB | 93 / 71 MB |
+| DMG | 88 MB | 49 MB |
+
+How it was checked: the steps of `build.yml` were taken out of the file and
+run by hand with the matrix values filled in (`exe_build5.ps1` on Windows,
+`linux-pack.sh` on the Decode PC, `mac-pack.sh` on the Mac Mini, all in the
+session scratchpad).
+
+- Windows: self-test with foreign Qt DLLs beside the EXE, icon check, ZIP
+  (one folder), installer compiled with Inno Setup 6. `hifi-decode` of Tape
+  22 x4 through the new EXE gives the reference sha256 C3442CF9...590E.
+  Final build: `L:\tape-decode-exe-build\decode-rust-gui-windows_4.4.1-74-ge1e428b_x86_64`
+  (folder, `.zip` sha256 C1ACB572...D3F4, `_setup.exe` sha256 AE624736...7C8E).
+- Linux (Decode PC, PyInstaller 6.8, Python 3.10, one decoder build):
+  self-test, AppImage built and self-tested, `.deb` unpacked and
+  self-tested through `usr/bin/decode-rust-gui`; WM_CLASS
+  `decode-rust-gui, decode-rust-gui` as before; the folder bundle opens its
+  window in a container that has no Qt.
+- macOS (Mac Mini, macOS 15.8 Intel, PyInstaller 6.22, Rust stable):
+  ad-hoc sign, `codesign --verify --deep --strict`, self-test, DMG and its
+  smoke test; the window timed with `open -n`.
+- `check_launcher_layout.py`: 20 of 20 on Windows after the changes.
+
+Found on the way:
+
+- The Windows EXE showed an empty console window beside the launcher when
+  started from Explorer. With `--hide-console hide-early` it is hidden; it
+  was still visible in 1 of 84 samples taken every 10 ms in the first 1.5 s
+  (a flash at start). A program without any console would lose
+  `list-profiles` and `--selftest` output in a terminal.
+- The bundled icon files lay in folders named like the files, so the
+  launcher's lookup never found them and the workflow's check passed on a
+  substring. Fixed in e1e428b.
+- My hand-run harness first ended every step with exit 0: `pwsh -File`
+  does not pass on the last program's exit code as GitHub's pwsh shell does.
+  The icon check's failure showed only in its text. The harness now ends
+  each step with the exit code.
+- Killing a single-file launcher leaves its unpacked folder behind: three of
+  mine from today's timing (430 MB) removed from `%LOCALAPPDATA%\Temp`; 14
+  older `_MEI*` folders there (about 360 MB, 2026-12-10 to 12-28) are not
+  mine and were left.
+- `swiftc` on the Mac Mini fails (`redefinition of module 'SwiftBridging'`
+  in the Command Line Tools); the window timing used pyobjc's Quartz in the
+  scratch venv instead.
+
+Not done: no `tape-decode-rust-gui-ci` repository exists on Forgejo, so the
+workflows themselves ran on no runner. Creating one and dispatching the
+three `build_*_decode.yml` workflows there is the check still owed before a
+release; it needs the user's word. The installer was compiled, not run (it
+would have registered itself over an existing installation).
+
 ## Not checked
 
+- The new bundles on Windows ARM64, Linux ARM64 and Apple Silicon.
 - Android on a device or in Termux itself: only the emulation above.
 - macOS: no run.
 - Any real display: every GUI check ran off-screen. The user's look at the
