@@ -341,6 +341,7 @@ DOWNLOAD_ROWS: list[tuple[str, str]] = [
     ("Linux .deb (Debian / Ubuntu)", r"^decode-rust-gui-linux_.+_(?P<arch>amd64|arm64)\.deb$"),
     ("Linux AppImage", r"^decode-rust-gui-linux_.+_(?P<arch>x86_64|arm64)\.zip$"),
     ("macOS", r"^decode-rust-gui-macos_.+_(?P<arch>x86_64|arm64)\.dmg$"),
+    ("Android (command line, Termux)", r"^tape-decode-android_.+_(?P<arch>arm64)\.zip$"),
 ]
 TBC_TOOLS_ROWS: list[tuple[str, str]] = [
     ("Windows", r"^tbc-tools_.+_windows_(?P<arch>x86_64|arm64)\.zip$"),
@@ -390,6 +391,12 @@ def render_downloads(repo: str, release_tag: str, assets: dict[str, int]) -> str
         "The installer and the .deb add a Start Menu / desktop entry; the portable zip "
         "and the AppImage run from anywhere. Each package bundles `tape-decode`."
     )
+    if any(re.match(r"^tape-decode-android_", name) for name in assets):
+        lines.append(
+            "The Android zip is the `tape-decode` command-line decoder alone, without "
+            f"the launcher; [docs/ANDROID.md](https://github.com/{repo}/blob/{release_tag}"
+            "/docs/ANDROID.md) says how to run it in Termux."
+        )
     tbc_tools = _download_table(TBC_TOOLS_ROWS, assets, url_base)
     if tbc_tools:
         version = next(

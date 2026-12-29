@@ -757,9 +757,56 @@ jobs:
           path: decode-rust-gui-macos_*_${{ matrix.artifact_suffix }}.dmg
           if-no-files-found: warn
 
+  android-cli:
+    name: Android tape-decode command line (arm64)
+    # The x86_64 runner: the NDK's compilers are x86_64 Linux programs, and the
+    # GitHub Ubuntu images carry the NDK (ANDROID_NDK_LATEST_HOME).
+    runs-on: ubuntu-24.04
+    # A failed Android build leaves the release without that one file; it does
+    # not hold the desktop packages back.
+    continue-on-error: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Resolve build version
+        id: version
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/}"
+          elif [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ github.event.inputs.release_tag }}" ]]; then
+            VERSION="${{ github.event.inputs.release_tag }}"
+          else
+            VERSION="$(git describe --tags --always --dirty)"
+          fi
+          VERSION="${VERSION#v}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: aarch64-linux-android
+
+      - name: Build and pack tape-decode for Android
+        run: bash scripts/ci/build-android.sh "${{ steps.version.outputs.version }}" .
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: tape-decode-android-arm64
+          path: tape-decode-android_*_arm64.zip
+          if-no-files-found: error
+
   release:
     name: Create GitHub release
-    needs: [windows-decode, linux-decode, macos-decode]
+    needs: [windows-decode, linux-decode, macos-decode, android-cli]
     if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.create_release == true)
     runs-on: ubuntu-latest
     permissions:

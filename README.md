@@ -30,8 +30,9 @@ You can install for Windows / MacOS / Linux for x86 and ARM64 via self-contained
 | Windows | `decode-rust-gui-windows_<version>_<arch>_setup.exe` (Start Menu entry, uninstaller, per-user by default) | `decode-rust-gui-windows_<version>_<arch>.zip` (single EXE) |
 | Linux | `decode-rust-gui-linux_<version>_<amd64\|arm64>.deb` (`sudo apt install ./decode-rust-gui-linux_*.deb`) | `decode-rust-gui-linux_<version>_<arch>.zip` (AppImage) |
 | macOS | `decode-rust-gui-macos_<version>_<arch>.dmg` | |
+| Android (ARM64) | | `tape-decode-android_<version>_arm64.zip` (the `tape-decode` command-line decoder alone, for [Termux](https://termux.dev): see [docs/ANDROID.md](docs/ANDROID.md)) |
 
-Every package is self-contained: the launcher bundles Qt, the profiles and the `tape-decode` binary (x86-64 builds carry one per [CPU feature level](https://en.wikipedia.org/wiki/X86-64#Microarchitecture_levels); Auto asks the baseline build for this CPU's level with `tape-decode cpu-level` and runs the highest build up to it. The launcher shows the level and greys out the builds the CPU cannot run; a level can still be forced).
+Every desktop package is self-contained: the launcher bundles Qt, the profiles and the `tape-decode` binary (x86-64 builds carry one per [CPU feature level](https://en.wikipedia.org/wiki/X86-64#Microarchitecture_levels); Auto asks the baseline build for this CPU's level with `tape-decode cpu-level` and runs the highest build up to it. The launcher shows the level and greys out the builds the CPU cannot run; a level can still be forced).
 
 The GUI checks GitHub for a newer release at startup and from **Update → Check for updates…**; it offers to open the download page and never installs anything by itself. Turn the startup check off with **Update → Check at startup**, or set `DECODE_RUST_GUI_NO_UPDATE_CHECK=1`.
 
@@ -675,6 +676,7 @@ GitHub Actions release formatting mirrors MISRC:
   - `decode-rust-gui-linux_<version>_<arch>.zip` (AppImage) and `decode-rust-gui-linux_<version>_<amd64|arm64>.deb`
   - `decode-rust-gui-windows_<version>_<arch>.zip` (EXE) and `decode-rust-gui-windows_<version>_<arch>_setup.exe`
   - `decode-rust-gui-macos_<version>_<arch>.dmg`
+  - `tape-decode-android_<version>_arm64.zip` (the command-line decoder, built and packed by `scripts/ci/build-android.sh <version> <out-dir>` with the Android NDK)
 - Version is resolved from tags (`v*`) or `scripts/ci/git-version.sh` fallback (`dev-<sha>` style).
 
 Releases build every platform from `.github/workflows/build.yml` (push a `v*` tag, or dispatch it with `create_release=true`). `build_linux_decode.yml`, `build_windows_decode.yml` and `build_macos_decode.yml` are single-platform test builds (manual dispatch, portable artifacts only).
