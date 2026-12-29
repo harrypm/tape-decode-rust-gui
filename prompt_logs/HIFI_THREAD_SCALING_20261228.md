@@ -3,7 +3,8 @@
 **Started:** 2026-12-28
 **User request:** "Kill it, then begin speed optimization for using more
 threads", then "continue do this autonomously".
-**Branch:** `perf/hifi-threads` on master 8cc76e6, nine commits (not pushed).
+**Branch:** `perf/hifi-threads` on master 8cc76e6: nine commits, then four more
+in a second round (below), merged into master by fast-forward.
 **Machine:** Decode PC (i9-7980XE, 18 cores, 36 threads, Linux Mint), nightly
 and stable Rust, `-C target-cpu=x86-64-v3`. Nothing was built on the
 workstation except the Windows EXE in `L:\tape-decode-exe-build`.
@@ -46,7 +47,7 @@ the blocks (91 % busy once the reader was relieved).
 | Tape 22 x4, raw u8 | 12.9x | 46.1x |
 | Video8, 40 MHz 16-bit FLAC (60 s) | 1.1x | 8.4x |
 | TVTA1 SuperBeta, `--frequency 40` FLAC (60 s) | 1.2x | 4.9x |
-| video decode, Video8 FLAC, 600 fields, `--mt-threads 18` | 40.8 s | 12.9 s (after 347f2bb) |
+| video decode, Video8 FLAC, 600 fields, `--mt-threads 18` | 40.8 s | 12.9 s (after 347f2bb, stable builds, busy machine) |
 
 - Tape 22 x4 on 1 thread: 0.9x on 9e2f17f, 3.7x on a6438b3.
 
@@ -68,12 +69,83 @@ the blocks (91 % busy once the reader was relieved).
 - Tests: 44 library and 15 CLI tests pass on nightly; stable builds the
   scalar fallback and passes too.
 
+## Second round
+
+**User request:** "See if it can be made any more faster, then merge into
+master".
+
+Measured on the user's workstation (Ryzen 9 5950X, 16 cores, 32 threads,
+Windows 10, nightly Rust, `-C target-cpu=x86-64-v3`), since the Decode PC ran
+other decodes all evening. What held the decode back there from 16 threads up
+was memory traffic, not arithmetic: demodulation alone stopped scaling at
+about 42 times real time, and the FLAC reader's one copying thread took 4.4 of
+4.7 s.
+
+10. cad476f Zero-phase filter: the wavefront's sections go down the vectors
+    (section k in lane k / 3 of vector k % 3), so two of the three vectors take
+    their input from the one before with no shuffle. One band-pass: 8.6 to
+    about 6 ns a sample.
+11. b66db2e hifi-decode: the crossings are counted by the decimator's impulse
+    response. Eight integrator adds a sample became a compare (eight samples
+    to a bit mask) and, for a pair that counts, eight adds from a table. Same
+    integer sums in another order. One carrier, one block: 13.3 to 6.5 ms at
+    10 MHz, 44 to 8.7 ms at 40 MHz.
+12. 5efc511 hifi-decode: the backward pass of the band-pass hands its result
+    to the discriminator and the power measurement 4096 samples at a time
+    instead of storing a block of it; the forward pass stays in a workspace a
+    thread keeps. One block: VHS 10 MHz 94 to 83 ms, VHS 40 MHz 280 to 245 ms,
+    Beta 40 MHz 654 to 560 ms; demodulation alone on 32 threads 42 to about
+    52 times real time.
+13. 7424a9f FLAC input: a read of a block of RF (16 batches or more) reads the
+    frames on the calling thread and decodes each batch straight into its
+    place on up to 8 threads; video decoding keeps the pool. 16 and 32
+    threads: 33 to 43 times real time.
+
+Tape 22 x4 (164 s, 10 MHz 8-bit FLAC, `PAL_VHS`), best of two runs, output
+byte-identical every time:
+
+| Threads | 5a96303 | 7424a9f | CPU seconds |
+|---|---|---|---|
+| 1 | 4.0x | 5.9x | 57 to 43 |
+| 4 | 15.0x | 21.4x | 63 to 47 |
+| 8 | 24.9x | 33.7x | 74 to 62 |
+| 16 | 31.3x | 44.0x | 110 to 86 |
+| 32 | 30.3x | 46.6x | 112 to 94 |
+
+Peak memory at 32 threads: 1.2 GB.
+
+Decode PC, 36 threads at `nice 19` beside other decodes (master's binary
+against 7424a9f, so only a rough guide): Tape 22 x4 FLAC 5.1x to 15.1x, u8
+5.8x to 37.6x, Video8 0.8x to 5.4x, TVTA1 0.6x to 3.4x. Video decode of the
+Video8 FLAC on an idle machine, nightly builds, 600 fields on 18 threads:
+9.3 s on master, 8.7 s on 7424a9f.
+
+Tried and dropped: copying the pool's batches on four threads (28.4 to 31.2
+times real time; the copies only shared the same memory traffic), and keeping
+the wavefront's state wholly in registers (slower on the 5950X).
+
+Verification of 7424a9f against master's binary on the Decode PC (all at
+`nice 19`): cuts of 0.1 to 12.3 million samples as u8 by standard input and
+as FLAC (file and standard input; 1, 4 and 36 threads, including lengths
+either side of the 1,048,576-sample threshold), stereo, dual-mono,
+`--normalize`, WAV, `--auto-fine-tune`, `--bias-guess`, `--audio-mode sum`,
+`--audio-rate 44100`, `--monitor` and standard output, the whole Tape 22 x4
+(36 threads and 1, FLAC and u8), Tape 22 as captured, Video8 (also by standard
+input) and TVTA1 SuperBeta: byte-identical, reports equal. The video `.tbc`,
+serial and on 18 threads, equals that of master built with the same nightly
+toolchain; master's stable and nightly builds differ from each other there by
+one step in 10,742 of 287 million bytes (the SIMD paths the video decoder
+already had), which the first comparison, against the stable build, showed as
+a difference.
+Tests: 49 library and 15 CLI on nightly, 47 and 15 on stable. Clippy on
+stable is clean for the files changed; the nightly toolchain there has no
+clippy.
 ## Notes
 
 - The TVTA SuperBeta captures are 40 MHz; their FLAC header states 20 MHz,
   at which nothing decodes. Tape 22 decodes with `PAL_VHS`; it lacks its
   first carrier in 90 % of the capture (the tape).
-- Left for later: cheaper demodulation per thread (the wavefront runs at about
-  17 cycles a step against about 8 in theory), the FLAC framing itself
-  (symphonia, about 1 ns a sample), memory at high thread counts with
-  40 MHz captures.
+- Left for later: the wavefront still runs at about 13 cycles a step against
+  about 8 in theory; the forward pass of the band-pass is the memory traffic
+  that remains (two carriers could share one pass over the RF); FLAC framing
+  is one thread (symphonia, about 1 ns a sample).
