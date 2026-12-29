@@ -9,13 +9,14 @@ and updated. User-facing behaviour is in the README ("Decode Launcher GUI").
 | File | Role | Qt? |
 |---|---|---|
 | `decode.py` | Entry point / dispatcher: no args or a launcher alias opens the GUI, `--selftest` runs the self-test, anything else is passed to `tape-decode`. | no |
-| `decode_launcher.py` | The window: form, `ProfileSelector`, menu bar, command building, launching in a terminal, update-check UI. | yes |
+| `decode_launcher.py` | The window: form, `ProfileSelector`, menu bar, command building, launching on the Log tab, update-check UI. | yes |
+| `decode_log.py` | The Log tab (`LogPanel`): runs the launched command as a child process and shows its output; `AnsiText` takes the colour sequences out of it. | yes |
 | `decode_hifi_gui.py` | The HiFi-Decode window: its controls, the `hifi-decode` command they make, running, pausing and stopping the decoder, the audio preview, the response plot. Also runs alone (`python3 decode_hifi_gui.py [capture]`). | yes |
 | `decode_detect.py` | Profile-name split/join, display labels and ordering for System / Format / Speed, field rate per system, file-name detection. | no |
 | `decode_runtime.py` | `tape-decode` binary resolution (bundle, microarch levels from the CPU's real level), Qt environment isolation, profile listing, composite-profile and FM audio probes, the auto MT distance model, available memory, FLAC STREAMINFO parsing. | no |
 | `decode_update.py` | GitHub latest-release query and version comparison (stdlib only). | no |
 | `decode_version.py` | `VERSION`; `"dev"` in the repo, overwritten by CI before packaging. | no |
-| `decode_selftest.py` | `--selftest`: Qt plugin load + isolation, bundled binary, CVBS and FM audio detection, file-name detection, update module import, the HiFi-Decode window. CI runs it on every bundle. | yes |
+| `decode_selftest.py` | `--selftest`: Qt plugin load + isolation, bundled binary, CVBS and FM audio detection, file-name detection, update module import, the HiFi-Decode window, a command run on the Log tab. CI runs it on every bundle. | yes |
 
 Keep logic that can be tested without a display in the Qt-free modules. Every
 module the bundle imports must also be listed as a `--hidden-import` in all
@@ -233,23 +234,68 @@ tool enables **Decode HiFi**, which sits in the video page of the place
 beside the detect checkbox.
 
 - The form is the first page of `pages`, a `QStackedWidget` under `tab_bar`,
-  a `QTabBar` hidden while it has one tab: the form's geometry is what it was
-  without them. `_refresh_hifi_tab`, called from `_refresh_tool_state`, adds
-  and removes the second tab; a tab whose decode is running stays until it
-  ends (`transportChanged` refreshes the form).
+  and the Log the last. `_refresh_hifi_tab`, called from
+  `_refresh_tool_state`, puts the HiFi decoder tab between them and takes it
+  away; a tab whose decode is running stays until it ends (`transportChanged`
+  refreshes the form). The page in view stays in view when its place
+  changes, and the form takes over from a HiFi decoder tab that goes.
 - The page holds **Decode with the video** and the panel
   (`_create_hifi_page`). `_give_hifi_panel` hands the panel the capture, the
   format and TV standard of the profile, a typed sample rate and the audio
   file of the output base, each when it changes (`_hifi_given`), so a value
   set on the tab afterwards stays. Nothing is handed over during a decode.
 - `_launch_selected_tool` starts the panel's decode (`start_decode`) before
-  the video decode's terminal, and neither when the panel did not start. A
-  terminal that cannot be opened stops the panel again. The launcher's
+  the video decode on the Log tab, and neither when the panel did not start.
+  A video decode that does not start stops the panel again. The launcher's
   `closeEvent` ends a running panel decode with its file finished.
 
 `check_launcher_layout.py` checks the offer, the tab and the launch, and with
 `--capture FILE` (a Video8, Hi8 or Betamax HiFi capture) that Launch decodes
 the audio in the tab to the file the CLI writes.
+
+## Log tab
+
+Launch runs the selected tool's command as a child process of the launcher
+and shows what it writes on the Log tab (`decode_log.LogPanel`), the same on
+Windows, macOS and Linux. No terminal emulator, `cmd.exe` or AppleScript is
+involved.
+
+- `LogPanel.start` runs the command with `QProcess`: standard output and
+  standard error merged into one stream, standard input the null device (a
+  command that asks a question reads end of file instead of waiting), the
+  environment `child_environment` gives with the selected level's exports,
+  and `host_dll_search_path` around the start as for every child of a frozen
+  Windows bundle. It waits for the start, so a program that is missing
+  raises there and Launch reports it; the signals are connected before the
+  start, since a short command can end inside that wait.
+- One command runs at a time. `_launch_selected_tool` refuses a second with a
+  message, and `closeEvent` asks before it ends a running one: the command
+  is a child and goes with the launcher. `runningChanged` renames the tab
+  **Log (running)**.
+- Output is decoded as UTF-8 by an incremental decoder (a character cut by
+  the end of a read is finished by the next) and passed through `AnsiText`,
+  which turns SGR colour sequences into text formats (the eight colours and
+  their bright forms, bold, dim, `38;5;n` up to 15, `38;2;r;g;b`), drops
+  every other escape sequence and holds a sequence cut by the end of a read
+  for the next. The decoder's log is coloured unless `NO_COLOR` is set in
+  the launcher's environment. A bare carriage return makes the next text
+  replace the line, as a progress line expects.
+- The view is a read-only `QPlainTextEdit` in the system's fixed font that
+  keeps the last `MAX_LINES` lines and follows the output while it shows the
+  end. Each run adds the command line, the working directory and, when it
+  ends, `process finished with exit code N after T`, `stopped` or `ended
+  abnormally`; earlier runs stay until **Clear**.
+- **Stop** kills the process: `tape-decode` has no handler that would finish
+  its files on a signal, so a stopped decode leaves what a decode ended with
+  Ctrl+C in a terminal left. (The HiFi decoder tab and the HiFi-Decode window
+  stop their own decode by closing its standard input, which finishes the
+  file.)
+
+`check_launcher_layout.py` checks the colour sequences, a `list-profiles` run
+through Launch, a failing command's exit code, a program that is not there,
+output arriving in pieces on both streams, the one-command rule and Stop.
+The self-test runs `list-profiles` on a `LogPanel`, which proves the child
+process and its pipes inside each bundle.
 
 ## Screenshots
 
@@ -263,8 +309,9 @@ It renders off-screen in the launcher's own dark theme (needs a built
 `tape-decode` for the profile list), and paints the open Format dropdown and
 Update menu onto the window image; the fourth image is the form with the
 `hifi-decode` tool selected, the fifth the HiFi-Decode window, the sixth the
-HiFi decoder tab of a Hi8 capture. Re-run it after a visible form change and
-attach the images to the release.
+HiFi decoder tab of a Hi8 capture, the seventh the Log tab after a
+`list-profiles` run. Re-run it after a visible form change and attach the
+images to the release.
 
 ## Build selection (x86-64 levels)
 

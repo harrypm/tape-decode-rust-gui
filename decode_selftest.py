@@ -25,6 +25,8 @@ passthrough). Proves the PyInstaller onefile bundle is self-contained:
    the launcher's Auto build choice uses.
 6. The HiFi-Decode window builds and makes a `hifi-decode` command, and a
    bundle carries the Qt module its preview plays through.
+7. The launcher's Log tab runs the bundled binary as a child process and
+   shows what it writes.
 
 Prints `SELFTEST OK` and exits 0 on success; exits non-zero with a clear
 message on failure. Designed to run headless in CI via QT_QPA_PLATFORM=offscreen.
@@ -273,6 +275,38 @@ def run_selftest() -> int:
             failures.append(f"HiFi-Decode window: PyQt6.QtMultimedia did not load: {decode_hifi_gui.AUDIO_IMPORT_ERROR}")
     except Exception as exc:  # noqa: BLE001
         failures.append(f"HiFi-Decode window: {exc}")
+
+    # 8) The Log tab runs the binary and shows what it writes.
+    try:
+        import time
+
+        from PyQt6.QtWidgets import QApplication
+
+        from decode_log import LogPanel
+        from decode_runtime import build_tape_decode_command
+
+        app = QApplication.instance() or QApplication(sys.argv)
+        panel = LogPanel()
+        panel.start(
+            build_tape_decode_command(["list-profiles"]),
+            Path.cwd(),
+            child_environment(),
+            "tape-decode list-profiles",
+        )
+        deadline = time.monotonic() + 30.0
+        while panel.busy() and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.02)
+        shown = panel.text()
+        if panel.busy():
+            panel.shutdown()
+            failures.append("Log tab: list-profiles did not end")
+        elif "PAL_VHS" not in shown or "finished with exit code 0" not in shown:
+            failures.append(f"Log tab: unexpected output {shown[-200:]!r}")
+        panel.deleteLater()
+        app.processEvents()
+    except Exception as exc:  # noqa: BLE001
+        failures.append(f"Log tab: {exc}")
 
     if failures:
         for item in failures:

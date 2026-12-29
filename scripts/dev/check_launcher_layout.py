@@ -16,6 +16,10 @@ otherwise. With `--capture`, a Video8, Hi8 or Betamax HiFi RF capture named
 for its format, Launch decodes its audio in the tab to the file
 `tape-decode hifi-decode` writes.
 
+Last it checks the Log tab: a launched command runs with its output there,
+colour sequences taken out and a returned line replaced, one command at a
+time, and Stop ends it.
+
 Run from the repository root:
     QT_QPA_PLATFORM=offscreen python3 scripts/dev/check_launcher_layout.py [--capture FILE]
 """
@@ -201,7 +205,7 @@ print("OK: HiFi options hidden for decode" if tool_ok else "FAIL: HiFi options s
 # The HiFi-Decode window tool opens one window, with the form's capture.
 pick_tool(decode_launcher.HIFI_WINDOW_TOOL)
 pump(0.5)
-preview = window._terminal_preview_command(window._selected_tool())
+preview = window._preview_command(window._selected_tool())
 window._launch_selected_tool()
 pump(0.5)
 opened = window._hifi_window
@@ -233,48 +237,54 @@ offered = (
     offered
     and selector.profile() == "NTSC_HI8"
     and window.decode_hifi_check.isEnabled()
-    and window.tab_bar.count() == 1
-    and not window.tab_bar.isVisible()
+    and [window.tab_bar.tabText(index) for index in range(window.tab_bar.count())] == ["Video decode", "Log"]
+    and window.pages.count() == 2
 )
 print("OK: Decode HiFi offered for Hi8, not for VHS" if offered else f"FAIL: Decode HiFi offered wrongly ({selector.profile()})")
 
+# The HiFi decoder tab goes between the form and the Log, whose page stays in view.
+window.tab_bar.setCurrentIndex(1)
 window.decode_hifi_check.setChecked(True)
 pump(0.5)
 panel = window._hifi_panel
+log_kept = window.pages.currentWidget() is window.log_panel and window.tab_bar.currentIndex() == 2
+window.tab_bar.setCurrentIndex(0)
 tab_ok = (
     panel is not None
-    and window.tab_bar.count() == 2
-    and window.tab_bar.isVisible()
-    and window.tab_bar.tabText(1) == "HiFi decoder"
-    and window.pages.count() == 2
+    and log_kept
+    and window.pages.currentIndex() == 0
+    and [window.tab_bar.tabText(index) for index in range(window.tab_bar.count())]
+    == ["Video decode", "HiFi decoder", "Log"]
+    and window.pages.count() == 3
+    and window.pages.indexOf(window.log_panel) == 2
     and window.hifi_with_video_check.isChecked()
     and panel.file_input_textbox.text() == "/x/NTSC_Hi8_Tape_03_40msps.flac"
     and not panel.file_input_textbox.isVisible()
     and panel.format_combo.currentText() == decode_hifi_gui.FORMAT_8MM
     and panel.standard_combo.currentText() == "NTSC"
     and panel.file_output_textbox.text() == str(Path("/x/NTSC_Hi8_Tape_03_40msps_audio.flac"))
-    and "HiFi decoder tab" in window._terminal_preview_command(window._selected_tool())
+    and "HiFi decoder tab" in window._preview_command(window._selected_tool())
 )
 print("OK: HiFi decoder tab on the form's capture" if tab_ok else "FAIL: HiFi decoder tab")
 
 # Launch starts the tab's decode with the video decode, or neither.
 launched: list = []
 started: list = []
-open_terminal = decode_launcher._open_terminal
-decode_launcher._open_terminal = lambda command, *rest, **more: launched.append(command)
+start_command = window.log_panel.start
+window.log_panel.start = lambda command, *rest: launched.append(command)
 start_decode = panel.start_decode if panel is not None else None
 answer = [True]
 if panel is not None:
     panel.start_decode = lambda confirm_overwrite=True: started.append(confirm_overwrite) or answer[0]
 window._launch_selected_tool()
-together = (len(launched), started) == (1, [True])
+together = (len(launched), started) == (1, [True]) and window.pages.currentWidget() is window.log_panel
 window.overwrite_check.setChecked(True)
 answer[0] = False
 window._launch_selected_tool()
 neither = (len(launched), started) == (1, [True, False]) and window.pages.currentIndex() == 1
 window.hifi_with_video_check.setChecked(False)
 window._launch_selected_tool()
-alone = (len(launched), started) == (2, [True, False]) and "HiFi decoder tab" not in window._terminal_preview_command(
+alone = (len(launched), started) == (2, [True, False]) and "HiFi decoder tab" not in window._preview_command(
     window._selected_tool()
 )
 launch_ok = together and neither and alone
@@ -299,16 +309,27 @@ pump(2.0)
 follows = (
     follows
     and selector.profile() == "NTSC_SUPERBETA"
-    and window.tab_bar.count() == 2
+    and window.tab_bar.count() == 3
     and panel.format_combo.currentText() == decode_hifi_gui.FORMAT_BETAMAX
     and panel.standard_combo.currentText() == "NTSC"
 )
+# The tab goes while it is in view: the form takes its place.
+window.tab_bar.setCurrentIndex(1)
 window.input_edit.setText("/x/PAL_Betamax_Tape_02_40msps.flac")
 pump(2.0)
-follows = follows and selector.profile() == "PAL_BETAMAX" and not window.decode_hifi_check.isEnabled()
+follows = (
+    follows
+    and selector.profile() == "PAL_BETAMAX"
+    and not window.decode_hifi_check.isEnabled()
+    and window.tab_bar.count() == 2
+    and window.pages.count() == 2
+    and window.tab_bar.currentIndex() == 0
+    and window.pages.currentIndex() == 0
+    and window.pages.indexOf(window.log_panel) == 1
+)
 window.input_edit.setText("/x/VHS_NTSC_SP_Tape_03_40msps.flac")
 pump(2.0)
-follows = follows and window.tab_bar.count() == 1 and window.pages.count() == 1 and not window.tab_bar.isVisible()
+follows = follows and window.tab_bar.count() == 2 and window.pages.count() == 2
 print("OK: the tab follows the form" if follows else "FAIL: the tab does not follow the form")
 
 decode_ok = True
@@ -350,11 +371,157 @@ if args.capture is not None and panel is not None:
             if decode_ok
             else f"FAIL: decode in the tab ({profile}, {notices}, {panel.status_label.text()})"
         )
-decode_launcher._open_terminal = open_terminal
+window.log_panel.start = start_command
+
+# The Log tab. Colour sequences come out of the text, whole or cut in two.
+import decode_log  # noqa: E402
+
+ansi = decode_log.AnsiText()
+runs = ansi.feed("\x1b[2m12:00\x1b[0m \x1b[32m INFO\x1b[0m plain \x1b[1;3") + ansi.feed(
+    "1mbad\x1b[0m\x1b]0;title\x07 end\x1b[K"
+)
+ansi_ok = (
+    "".join(text for text, _style in runs) == "12:00  INFO plain bad end"
+    and runs[0][1] == decode_log.Style(dim=True)
+    and runs[2][1].color == decode_log.ANSI_COLORS[2]
+    and runs[4][1] == decode_log.Style(color=decode_log.ANSI_COLORS[1], bold=True)
+    and runs[-1][1] == decode_log.PLAIN
+)
+print("OK: colour sequences taken out of the log" if ansi_ok else f"FAIL: colour sequences ({runs})")
+
+# Message boxes cannot be answered here: they are recorded instead.
+boxes: list = []
+answers = {"question": decode_launcher.QMessageBox.StandardButton.No}
+for kind in ("warning", "critical", "question"):
+    setattr(
+        decode_launcher.QMessageBox,
+        kind,
+        staticmethod(lambda _parent, title, *rest, _kind=kind: boxes.append((_kind, title)) or answers.get(_kind)),
+    )
+log = window.log_panel
+
+
+def wait_for_log(seconds: float) -> None:
+    end = time.monotonic() + seconds
+    while log.busy() and time.monotonic() < end:
+        pump(0.05)
+
+
+# Launch runs the selected tool with its output on the Log tab.
+pick_tool("list-profiles")
+window.extra_args_edit.setText("")
+pump(0.3)
+window.tab_bar.setCurrentIndex(0)
+window._launch_selected_tool()
+wait_for_log(60.0)
+listed = log.text()
+run_ok = (
+    not boxes
+    and not log.busy()
+    and window.pages.currentWidget() is log
+    and listed.startswith("$ ")
+    and "list-profiles" in listed.splitlines()[0]
+    and "\nPAL_VHS\n" in listed
+    and "[decode-launcher] process finished with exit code 0" in listed
+    and "\x1b" not in listed
+    and "exit code 0" in log.status_label.text()
+    and not log.stop_button.isEnabled()
+    and window.tab_bar.tabText(1) == "Log"
+)
+print(
+    "OK: Launch runs list-profiles on the Log tab"
+    if run_ok
+    else f"FAIL: list-profiles on the Log tab ({boxes}, {listed[-300:]!r})"
+)
+
+# A command that fails says so; the text of the run before it stays.
+window.extra_args_edit.setText("--no-such-option")
+pump(0.3)
+window._launch_selected_tool()
+wait_for_log(60.0)
+failed_ok = (
+    not boxes
+    and "\nPAL_VHS\n" in log.text()
+    and "--no-such-option" in log.text()
+    and "process finished with exit code 2" in log.text()
+    and "\x1b" not in log.text()
+)
+print(
+    "OK: a failing command reports its exit code"
+    if failed_ok
+    else f"FAIL: failing command ({boxes}, {log.text()[-300:]!r})"
+)
+window.extra_args_edit.setText("")
+
+# A program that is not there does not start, and says so.
+log.clear_button.click()
+try:
+    log.start(
+        [str(Path(tempfile.gettempdir(), "no-such-program-here"))], Path.cwd(), dict(os.environ), "no-such-program-here"
+    )
+    missing_ok = False
+except RuntimeError:
+    missing_ok = not log.busy() and "did not start" in log.text() and "did not start" in log.status_label.text()
+print("OK: a program that is not there does not start" if missing_ok else f"FAIL: missing program ({log.text()!r})")
+
+# Standard output and error are shown as they are written: a returned line is
+# replaced and colours are taken out. Stop ends the command.
+log.clear_button.click()
+writer = r"""
+import sys, time
+out, err = sys.stdout.buffer, sys.stderr.buffer
+out.write(b'first\rsecond\n')
+out.write(b'\x1b[31mred\x1b[0m caf\xc3\xa9\r\n')
+out.flush(); time.sleep(0.3)
+err.write(b'on standard error\n'); err.flush(); time.sleep(0.3)
+out.write(b'10 %\r'); out.flush(); time.sleep(0.3)
+out.write(b'20 %\r'); out.flush(); time.sleep(0.3)
+out.write(b'waiting'); out.flush(); time.sleep(120)
+"""
+log.start([sys.executable, "-c", writer], Path.cwd(), dict(os.environ), "writer")
+end = time.monotonic() + 30.0
+while "waiting" not in log.text() and time.monotonic() < end:
+    pump(0.05)
+shown = log.text()
+running_ok = (
+    log.busy()
+    and shown.splitlines()[2:] == ["second", "red caf\u00e9", "on standard error", "waiting"]
+    and log.stop_button.isEnabled()
+    and window.tab_bar.tabText(1) == "Log (running)"
+    and log.status_label.text().startswith("Running ")
+)
+print("OK: output shown as it is written" if running_ok else f"FAIL: output as written ({shown!r})")
+
+# One command at a time: another launch is refused, and closing asks first.
+window.tab_bar.setCurrentIndex(0)
+window._launch_selected_tool()
+refused_ok = boxes == [("warning", "Command still running")] and window.pages.currentWidget() is log and log.busy()
+window.close()
+pump(0.2)
+refused_ok = (
+    refused_ok
+    and boxes[1:] == [("question", "Command still running")]
+    and window.isVisible()
+    and log.busy()
+)
+print("OK: one command at a time" if refused_ok else f"FAIL: one command at a time ({boxes})")
+
+log.stop_button.click()
+wait_for_log(30.0)
+stopped_ok = (
+    not log.busy()
+    and "[decode-launcher] process stopped after" in log.text()
+    and "stopped after" in log.status_label.text()
+    and window.tab_bar.tabText(1) == "Log"
+    and not log.stop_button.isEnabled()
+)
+print("OK: Stop ends the command" if stopped_ok else f"FAIL: Stop ({log.text()[-200:]!r})")
+log_ok = ansi_ok and run_ok and failed_ok and missing_ok and running_ok and refused_ok and stopped_ok
+
 window.close()
 sys.exit(
     0
     if moved_total == 0 and command_ok and beta_ok and tool_ok and window_ok
-    and offered and tab_ok and launch_ok and follows and decode_ok
+    and offered and tab_ok and launch_ok and follows and decode_ok and log_ok
     else 1
 )

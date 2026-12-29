@@ -11,6 +11,7 @@ docs/images/:
   expander controls open.
 - launcher-hifi-tab-dark.png: Decode HiFi ticked for a Hi8 capture, the HiFi
   decoder tab in front.
+- launcher-log-tab-dark.png: the Log tab after a list-profiles run.
 
 Open dropdowns and menus are separate windows, so they are painted onto the
 window image at their anchor. Needs a built tape-decode for the profile list.
@@ -127,8 +128,22 @@ window._hifi_panel.threads_spinbox.setValue(8)
 pump(1.0)
 window.grab().save(str(args.out / "launcher-hifi-tab-dark.png"))
 
+window.decode_hifi_check.setChecked(False)
+window.tool_combo.setCurrentIndex(
+    [tool.subcommand for tool in decode_launcher.TOOLS].index("list-profiles")
+)
+pump(0.5)
+window._launch_selected_tool()
+end = time.monotonic() + 60.0
+while window.log_panel.busy() and time.monotonic() < end:
+    pump(0.1)
+bar = window.log_panel.view.verticalScrollBar()
+bar.setValue(bar.minimum())
+pump(0.3)
+window.grab().save(str(args.out / "launcher-log-tab-dark.png"))
+
 print(
     f"wrote {args.out}/launcher-dark.png, launcher-format-dark.png, "
     "launcher-update-menu-dark.png, launcher-hifi-dark.png, launcher-hifi-window-dark.png, "
-    "launcher-hifi-tab-dark.png"
+    "launcher-hifi-tab-dark.png, launcher-log-tab-dark.png"
 )

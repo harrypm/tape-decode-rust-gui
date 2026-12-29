@@ -14,6 +14,7 @@ from typing import Optional
 
 import decode_detect
 import decode_update
+from decode_log import LogPanel
 from decode_version import VERSION
 from decode_runtime import (
     MICROARCH_AUTO,
@@ -90,7 +91,7 @@ TOOLS = [
     ToolSpec(
         label="tape-decode decode (guided)",
         subcommand="decode",
-        notes="Builds a decode command from the form fields and launches it in a terminal.",
+        notes="Builds a decode command from the form fields and runs it, with its output on the Log tab.",
     ),
     ToolSpec(
         label="tape-decode hifi-decode (guided)",
@@ -110,21 +111,24 @@ TOOLS = [
         ),
     ),
     ToolSpec(
-        label="tape-decode list-profiles (terminal)",
+        label="tape-decode list-profiles (Log tab)",
         subcommand="list-profiles",
         notes="Runs list-profiles; optional flags can be added in Extra arguments.",
     ),
     ToolSpec(
-        label="tape-decode compare (terminal)",
+        label="tape-decode compare (Log tab)",
         subcommand="compare",
         notes="Runs compare; provide required compare arguments in Extra arguments.",
     ),
     ToolSpec(
-        label="tape-decode write-profile (terminal)",
+        label="tape-decode write-profile (Log tab)",
         subcommand="write-profile",
         notes="Runs write-profile; provide required arguments in Extra arguments.",
     ),
 ]
+
+# The name of the tab with the launched command's output.
+LOG_TAB = "Log"
 
 INPUT_FORMATS = ["u8", "s8", "s16le", "u16le", "f32le", "flac"]
 DEFAULT_PROFILE = "PAL_VHS"
@@ -347,88 +351,6 @@ def _resolve_icon_path() -> Optional[Path]:
         except Exception:
             continue
     return None
-
-
-def _open_linux_terminal(shell_command: str) -> None:
-    shell = os.environ.get("SHELL", "/bin/bash")
-    shell_args = [shell, "-lc", shell_command]
-    terminal_candidates: list[tuple[str, list[str]]] = [
-        ("x-terminal-emulator", ["x-terminal-emulator", "-e", *shell_args]),
-        ("gnome-terminal", ["gnome-terminal", "--", *shell_args]),
-        ("kgx", ["kgx", "--", *shell_args]),
-        ("konsole", ["konsole", "-e", *shell_args]),
-        ("mate-terminal", ["mate-terminal", "--", *shell_args]),
-        ("xfce4-terminal", ["xfce4-terminal", "--command", f"{shell} -lc {shlex.quote(shell_command)}"]),
-        ("lxterminal", ["lxterminal", "-e", f"{shell} -lc {shlex.quote(shell_command)}"]),
-        ("kitty", ["kitty", "--hold", *shell_args]),
-        ("alacritty", ["alacritty", "-e", *shell_args]),
-        ("xterm", ["xterm", "-hold", "-e", *shell_args]),
-    ]
-
-    for binary, command in terminal_candidates:
-        if shutil.which(binary):
-            subprocess.Popen(command, env=child_environment())
-            return
-
-    raise RuntimeError(
-        "Could not find a supported Linux terminal emulator (e.g. gnome-terminal, konsole, xterm)."
-    )
-
-
-def _open_terminal(
-    command_parts: list[str],
-    working_directory: Path,
-    *,
-    env_exports: Optional[dict[str, str]] = None,
-) -> None:
-    if os.name == "nt":
-        # cmd /k keeps the console open after the tool exits, so its output
-        # and errors stay readable. With /s the outer quotes are stripped and
-        # the rest runs exactly as typed at a prompt.
-        comspec = os.environ.get("ComSpec", "cmd.exe")
-        command_line = f'"{comspec}" /d /s /k "{_shell_join_windows(command_parts)}"'
-        with host_dll_search_path():
-            subprocess.Popen(
-                command_line,
-                cwd=str(working_directory),
-                creationflags=subprocess.CREATE_NEW_CONSOLE,
-                env=child_environment(env_exports),
-            )
-        return
-
-    env_prefix = ""
-    if env_exports:
-        exports = " ".join(
-            f"{key}={shlex.quote(value)}" for key, value in env_exports.items()
-        )
-        env_prefix = f"{exports} "
-
-    command = _shell_join(command_parts)
-    shell = os.environ.get("SHELL", "/bin/bash")
-    shell_command = (
-        f'echo "[decode-launcher] starting command..."; '
-        f"cd {shlex.quote(str(working_directory))} && {env_prefix}{command}; "
-        "status=$?; "
-        "echo; "
-        'echo "[decode-launcher] process finished with exit code $status"; '
-        f"exec {shlex.quote(shell)} -l"
-    )
-
-    if sys.platform == "darwin":
-        escaped = shell_command.replace("\\", "\\\\").replace('"', '\\"')
-        subprocess.Popen(
-            [
-                "osascript",
-                "-e",
-                'tell application "Terminal" to activate',
-                "-e",
-                f'tell application "Terminal" to do script "{escaped}"',
-            ],
-            env=child_environment(),
-        )
-        return
-
-    _open_linux_terminal(shell_command)
 
 
 class FileDropLineEdit(QLineEdit):
@@ -1060,7 +982,7 @@ class DecodeLauncherWindow(QWidget):
         launch_layout.addWidget(QLabel("Extra arguments"), 13, 0)
         launch_layout.addWidget(self.extra_args_edit, 13, 1, 1, 3)
 
-        launch_layout.addWidget(QLabel("Terminal preview"), 14, 0)
+        launch_layout.addWidget(QLabel("Command preview"), 14, 0)
         launch_layout.addWidget(self.command_preview, 14, 1, 1, 3)
 
         action_row = QHBoxLayout()
@@ -1068,22 +990,26 @@ class DecodeLauncherWindow(QWidget):
         action_row.addWidget(self.launch_tbc_tools_button)
         action_row.addWidget(self.close_button)
 
-        # The form is the one page until Decode HiFi adds the HiFi decoder tab;
-        # the tab bar shows with it.
-        # The form keeps its height at the top of its page; the HiFi decoder
-        # tab takes whatever height the window is given.
+        # The form is the first page and the Log, with the output of the
+        # launched command, the last; Decode HiFi adds the HiFi decoder tab
+        # between them.
+        # The form keeps its height at the top of its page; the other tabs
+        # take whatever height the window is given.
         form_page = QWidget()
         form_layout = QVBoxLayout(form_page)
         form_layout.setContentsMargins(0, 0, 0, 0)
         form_layout.addWidget(launch_group)
         form_layout.addStretch(1)
+        self.log_panel = LogPanel()
         self.tab_bar = QTabBar()
         self.tab_bar.setExpanding(False)
         self.tab_bar.addTab("Video decode")
-        self.tab_bar.hide()
+        self.tab_bar.addTab(LOG_TAB)
         self.pages = QStackedWidget()
         self.pages.addWidget(form_page)
+        self.pages.addWidget(self.log_panel)
         self.tab_bar.currentChanged.connect(self.pages.setCurrentIndex)
+        self.log_panel.runningChanged.connect(self._on_log_running)
 
         root.setMenuBar(self._build_menu_bar())
         root.addWidget(self.tab_bar)
@@ -1338,7 +1264,7 @@ class DecodeLauncherWindow(QWidget):
         if mt_on and self.mt_distance_auto_check.isChecked():
             self._apply_auto_mt_distance()
 
-        self.command_preview.setText(self._terminal_preview_command(tool))
+        self.command_preview.setText(self._preview_command(tool))
         self.tool_combo.setToolTip(tool.notes)
         detected = list(self._detected_fields)
         if self._detected_profile:
@@ -1754,7 +1680,7 @@ class DecodeLauncherWindow(QWidget):
             "Auto uses the highest bundled build up to that level."
         )
 
-    def _terminal_preview_command(self, tool: ToolSpec) -> str:
+    def _preview_command(self, tool: ToolSpec) -> str:
         if tool.subcommand == HIFI_WINDOW_TOOL:
             return "[opens the HiFi-Decode window, which runs tape-decode hifi-decode from its own controls]"
         level = self._selected_microarch_level()
@@ -2042,15 +1968,26 @@ class DecodeLauncherWindow(QWidget):
         """Add or take away the HiFi decoder tab, and give its panel the
         form's capture. A tab whose decode is running stays until it ends."""
         shown = self._hifi_page is not None and self.pages.indexOf(self._hifi_page) >= 0
-        if wanted and not shown:
-            if self._hifi_page is None:
-                self._create_hifi_page()
-            self.pages.addWidget(self._hifi_page)
-            self.tab_bar.addTab("HiFi decoder")
-        elif shown and not wanted and not self._hifi_panel.busy():
-            self.tab_bar.removeTab(self.pages.indexOf(self._hifi_page))
-            self.pages.removeWidget(self._hifi_page)
-        self.tab_bar.setVisible(self.tab_bar.count() > 1)
+        add = wanted and not shown
+        remove = shown and not wanted and not self._hifi_panel.busy()
+        if add or remove:
+            # The page in view stays in view, whatever its place becomes; the
+            # form takes over from a HiFi decoder tab that goes.
+            viewed = self.pages.currentWidget()
+            self.tab_bar.blockSignals(True)
+            if add:
+                if self._hifi_page is None:
+                    self._create_hifi_page()
+                place = self.pages.indexOf(self.log_panel)
+                self.pages.insertWidget(place, self._hifi_page)
+                self.tab_bar.insertTab(place, "HiFi decoder")
+            else:
+                self.tab_bar.removeTab(self.pages.indexOf(self._hifi_page))
+                self.pages.removeWidget(self._hifi_page)
+            place = max(0, self.pages.indexOf(viewed))
+            self.tab_bar.setCurrentIndex(place)
+            self.tab_bar.blockSignals(False)
+            self.pages.setCurrentIndex(place)
         if wanted:
             self._give_hifi_panel()
 
@@ -2138,9 +2075,24 @@ class DecodeLauncherWindow(QWidget):
         return False
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        if self.log_panel.busy():
+            answer = QMessageBox.question(
+                self,
+                "Command still running",
+                "The command on the Log tab is still running.\n"
+                "Stop it and close? The files it is writing are left unfinished.",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            self.log_panel.shutdown()
         if self._hifi_panel is not None:
             self._hifi_panel.shutdown()
         super().closeEvent(event)
+
+    def _on_log_running(self, running: bool) -> None:
+        index = self.pages.indexOf(self.log_panel)
+        self.tab_bar.setTabText(index, f"{LOG_TAB} (running)" if running else LOG_TAB)
 
     def _open_hifi_window(self) -> None:
         """Show the HiFi-Decode window with the form's capture. One window is
@@ -2183,16 +2135,28 @@ class DecodeLauncherWindow(QWidget):
             QMessageBox.critical(self, "Invalid arguments", str(exc))
             return
 
+        if self.log_panel.busy():
+            self.tab_bar.setCurrentIndex(self.pages.indexOf(self.log_panel))
+            QMessageBox.warning(
+                self,
+                "Command still running",
+                "The command on the Log tab is still running.\n"
+                "Wait for it to end, or stop it there, before launching another.",
+            )
+            return
+
         # Both decodes start, or neither.
         with_hifi = self._hifi_starts_with_video()
         if with_hifi and not self._start_hifi_with_video():
             return
 
+        self.tab_bar.setCurrentIndex(self.pages.indexOf(self.log_panel))
         try:
-            _open_terminal(
+            self.log_panel.start(
                 command,
                 working_directory,
-                env_exports=self._selected_microarch_env(),
+                child_environment(self._selected_microarch_env()),
+                _shell_join_platform(command),
             )
         except Exception as exc:
             if with_hifi:
