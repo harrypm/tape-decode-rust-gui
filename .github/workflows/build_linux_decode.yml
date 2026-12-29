@@ -155,7 +155,7 @@ jobs:
           export QT_PLUGIN_PATH="$RUNNER_TEMP/host-qt/plugins"
           export QT_QPA_PLATFORM_PLUGIN_PATH="$RUNNER_TEMP/host-qt/plugins/platforms"
           set +e
-          ./dist/decode-rust-gui --selftest > /tmp/decode-rust-gui_selftest.txt 2>&1
+          ./dist/decode-rust-gui/decode-rust-gui --selftest > /tmp/decode-rust-gui_selftest.txt 2>&1
           _st=$?
           set -e
           echo "--- selftest output (exit $_st) ---"
@@ -173,12 +173,15 @@ jobs:
 
           rm -rf AppDir squashfs-root
           mkdir -p AppDir/usr/bin \
+            AppDir/usr/lib \
             AppDir/usr/share/applications \
             AppDir/usr/share/icons/hicolor/256x256/apps \
             AppDir/resources/icon
 
-          cp dist/decode-rust-gui AppDir/usr/bin/decode-rust-gui
-          chmod +x AppDir/usr/bin/decode-rust-gui
+          # The launcher's folder as it is: it runs from the mounted image with nothing to unpack.
+          cp -a dist/decode-rust-gui AppDir/usr/lib/decode-rust-gui
+          ln -s ../lib/decode-rust-gui/decode-rust-gui AppDir/usr/bin/decode-rust-gui
+          test -x AppDir/usr/bin/decode-rust-gui
 
           cp resources/appimage/decode-rust-gui.desktop AppDir/usr/share/applications/decode-rust-gui.desktop
           cp resources/appimage/AppRun AppDir/AppRun

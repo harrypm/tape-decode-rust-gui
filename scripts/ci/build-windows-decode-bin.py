@@ -18,10 +18,6 @@ def _binary_name() -> str:
     return "tape-decode.exe" if os.name == "nt" else "tape-decode"
 
 
-def _platform_sep() -> str:
-    return ";" if os.name == "nt" else ":"
-
-
 def _resolve_tape_decode_bin() -> Path:
     explicit = os.environ.get("TAPE_DECODE_BIN", "").strip()
     if explicit:
@@ -75,14 +71,12 @@ def main() -> None:
     tape_decode_bin = _resolve_tape_decode_bin()
     print(f"Bundling default {tape_decode_bin}")
 
+    # A folder bundle (dist/decode-rust-gui/ with the EXE and _internal/): the
+    # launcher starts from the files as they lie, with nothing to unpack. Of
+    # Qt it holds what the imported modules need (QtCore, QtGui, QtWidgets,
+    # QtMultimedia and their plugins), which PyInstaller's PyQt6 hooks collect.
     pyi_args: list[str] = [
         "decode.py",
-        "--collect-all",
-        "PyQt6",
-        "--collect-all",
-        "PyQt6-Qt6",
-        "--collect-all",
-        "PyQt6-sip",
         "--hidden-import",
         "decode_launcher",
         "--hidden-import",
@@ -103,42 +97,27 @@ def main() -> None:
         f"{tape_decode_bin};.",
         "--add-data",
         f"crates\\tape-decode-cli\\src\\profiles\\profiles.json;.",
-        # Bundle icon PNG so _resolve_icon_path / setWindowIcon can find it inside onefile for taskbar
+        # The window icon's fallbacks for _resolve_icon_path (the EXE's own
+        # embedded icon comes first): the multi-size ICO and the PNG, in
+        # resources/icon of the bundle.
         "--add-data",
-        f"resources\\icon\\tape-decode-rust-256.png;resources\\icon\\tape-decode-rust-256.png",
+        "resources\\icon\\tape-decode-rust.ico;resources\\icon",
         "--add-data",
-        f"resources\\icon\\tape-decode-rust-256.png;tape-decode-rust-256.png",
-        "--add-data",
-        f"resources\\icon\\tape-decode-rust-256.png;decode-rust-gui.png",
-        # Bundle ICO too so Windows can use native multi-size icon fallback at runtime.
-        "--add-data",
-        f"resources\\icon\\tape-decode-rust.ico;resources\\icon\\tape-decode-rust.ico",
-        "--add-data",
-        f"resources\\icon\\tape-decode-rust.ico;tape-decode-rust.ico",
-        "--add-data",
-        f"resources\\icon\\tape-decode-rust.ico;decode-rust-gui.ico",
+        "resources\\icon\\tape-decode-rust-256.png;resources\\icon",
         "--icon",
         "resources\\icon\\tape-decode-rust.ico",
-        "--onefile",
+        "--onedir",
+        # A console program, so `decode-rust-gui.exe list-profiles` and
+        # --selftest write to the terminal they are run in. Started from
+        # Explorer or a shortcut it would get a console window of its own,
+        # which the bootloader hides.
+        "--hide-console",
+        "hide-early",
         "-y",
         "--clean",
         "--name",
         "decode-rust-gui",
     ]
-
-    # Explicitly ensure Qt platform plugins (qwindows.dll etc.) and the Qt6
-    # runtime DLLs are inside the bundle so Qt can initialize on a clean
-    # Windows host with no Python/Qt installed. Mirrors the macOS/Linux
-    # packaging scripts (build-macos/linux-decode-bin.py).
-    try:
-        import PyQt6  # type: ignore
-        qt_root = os.path.join(os.path.dirname(PyQt6.__file__), "Qt6")
-        plugins_dir = os.path.join(qt_root, "plugins")
-        if os.path.isdir(plugins_dir):
-            pyi_args += ["--add-data", f"{plugins_dir}{_platform_sep()}PyQt6/Qt6/plugins"]
-            print(f"Adding Qt plugins from {plugins_dir}")
-    except Exception as exc:
-        print(f"Could not locate PyQt6 Qt plugins for collection: {exc}")
 
     for src, dest in _discover_level_binaries():
         print(f"Bundling level binary {src} -> {dest}")

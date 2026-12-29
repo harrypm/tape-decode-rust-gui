@@ -1,15 +1,17 @@
 #!/bin/sh
-# Build a .deb around the onefile launcher binary.
-# Usage: build-deb.sh <version> <deb-arch: amd64|arm64> <path-to-decode-rust-gui> <out-dir>
+# Build a .deb around the launcher's folder (the executable with _internal beside it).
+# Usage: build-deb.sh <version> <deb-arch: amd64|arm64> <path-to-the-decode-rust-gui-folder> <out-dir>
 set -eu
-VERSION="$1"; ARCH="$2"; BIN="$3"; OUT="$4"
+VERSION="$1"; ARCH="$2"; DIR="$3"; OUT="$4"
+test -x "$DIR/decode-rust-gui" || { echo "no decode-rust-gui executable in $DIR" >&2; exit 1; }
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 # Debian versions must start with a digit; dev builds get a 0~ prefix.
 case "$VERSION" in [0-9]*) DEBVER="$(printf '%s' "$VERSION" | tr '-' '+')" ;; *) DEBVER="0~$(printf '%s' "$VERSION" | tr '-' '.')" ;; esac
 
 PKG="$(mktemp -d)/decode-rust-gui_${DEBVER}_${ARCH}"
-install -Dm755 "$BIN" "$PKG/usr/lib/decode-rust-gui/decode-rust-gui"
-install -dm755 "$PKG/usr/bin"
+install -dm755 "$PKG/usr/lib" "$PKG/usr/bin"
+cp -a "$DIR" "$PKG/usr/lib/decode-rust-gui"
+chmod -R u=rwX,go=rX "$PKG/usr/lib/decode-rust-gui"
 ln -s ../lib/decode-rust-gui/decode-rust-gui "$PKG/usr/bin/decode-rust-gui"
 install -Dm644 "$ROOT/resources/appimage/decode-rust-gui.desktop" "$PKG/usr/share/applications/decode-rust-gui.desktop"
 sed -i 's#^Exec=.*#Exec=/usr/bin/decode-rust-gui#' "$PKG/usr/share/applications/decode-rust-gui.desktop"

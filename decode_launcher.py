@@ -276,28 +276,20 @@ def _apply_linux_app_identity() -> None:
 def _resolve_icon_path() -> Optional[Path]:
     """Find a suitable icon file for the window/taskbar icon.
 
-    Works in source tree, onefile PyInstaller bundles (_MEIPASS), next to the
+    Works in source tree, PyInstaller bundles (_MEIPASS), next to the
     executable, and inside AppImages (checks typical hicolor locations).
     """
     candidates: list[Path] = []
 
-    # PyInstaller onefile bundle
+    # PyInstaller bundle
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
         mp = Path(meipass)
         if os.name == "nt":
-            candidates.extend([
-                mp / "resources" / "icon" / "tape-decode-rust.ico",
-                mp / "tape-decode-rust.ico",
-                mp / "decode-rust-gui.ico",
-            ])
-        candidates.extend([
-            mp / "resources" / "icon" / "tape-decode-rust-256.png",
-            mp / "tape-decode-rust-256.png",
-            mp / "decode-rust-gui.png",
-        ])
+            candidates.append(mp / "resources" / "icon" / "tape-decode-rust.ico")
+        candidates.append(mp / "resources" / "icon" / "tape-decode-rust-256.png")
 
-    # Next to the frozen executable (AppImage mount, extracted, or onefile dir)
+    # Next to the frozen executable (an AppImage's mount, or a folder it was copied to)
     if getattr(sys, "frozen", False) or meipass:
         try:
             exe_dir = Path(sys.executable).resolve().parent

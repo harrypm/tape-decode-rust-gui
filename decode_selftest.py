@@ -2,7 +2,7 @@
 """Self-contained bundle smoke test for decode-rust-gui.
 
 Invoked via `decode-rust-gui --selftest` (handled in decode.py before CLI
-passthrough). Proves the PyInstaller onefile bundle is self-contained:
+passthrough). Proves the PyInstaller bundle is self-contained:
 
 1. PyQt6 bindings import and a QApplication can be constructed offscreen.
    This loads the Qt platform plugin (qwindows.dll / libqxcb.so /

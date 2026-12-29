@@ -1,13 +1,14 @@
 ; Inno Setup script for the decode-rust-gui Windows installer.
-; Build: iscc /DAppVersion=4.2.0 /DArch=x86_64 /DSourceExe=dist\decode-rust-gui.exe /DOutDir=. resources\windows\decode-rust-gui.iss
+; Installs the launcher's folder bundle: decode-rust-gui.exe with _internal beside it.
+; Build: iscc /DAppVersion=4.2.0 /DArch=x86_64 /DSourceDir=%CD%\dist\decode-rust-gui /DOutDir=%CD% resources\windows\decode-rust-gui.iss
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
 #ifndef Arch
   #define Arch "x86_64"
 #endif
-#ifndef SourceExe
-  #define SourceExe "dist\decode-rust-gui.exe"
+#ifndef SourceDir
+  #define SourceDir "..\..\dist\decode-rust-gui"
 #endif
 #ifndef OutDir
   #define OutDir "."
@@ -44,8 +45,12 @@ ArchitecturesInstallIn64BitMode=x64compatible
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; Flags: unchecked
 
+[InstallDelete]
+; Files of the installed version that this one no longer has.
+Type: filesandordirs; Name: "{app}\_internal"
+
 [Files]
-Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "decode-rust-gui.exe"; Flags: ignoreversion
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\decode-rust-gui"; Filename: "{app}\decode-rust-gui.exe"

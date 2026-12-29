@@ -123,10 +123,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path (Join-Path $hostPlugins 'platforms') | Out-Null
           $env:QT_PLUGIN_PATH = $hostPlugins
           $env:QT_QPA_PLATFORM_PLUGIN_PATH = Join-Path $hostPlugins 'platforms'
-          $foreignDlls = 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll' | ForEach-Object { Join-Path 'dist' $_ }
+          $foreignDlls = 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll' | ForEach-Object { Join-Path 'dist\decode-rust-gui' $_ }
           $foreignDlls | ForEach-Object { Set-Content -Path $_ -Value 'not the bundled Qt' }
           try {
-            $out = & .\dist\decode-rust-gui.exe --selftest 2>&1
+            $out = & .\dist\decode-rust-gui\decode-rust-gui.exe --selftest 2>&1
             $selftestExit = $LASTEXITCODE
           } finally {
             $foreignDlls | Remove-Item -Force
@@ -142,30 +142,22 @@ jobs:
           $code = @'
           import os
           import pathlib
-          import subprocess
-          import sys
           import pefile
           from PyQt6.QtCore import QFileInfo
           from PyQt6.QtGui import QIcon
           from PyQt6.QtWidgets import QApplication, QFileIconProvider
 
-          exe = pathlib.Path("dist/decode-rust-gui.exe")
+          exe = pathlib.Path("dist/decode-rust-gui/decode-rust-gui.exe")
           if not exe.is_file():
               raise SystemExit(f"missing launcher executable: {exe}")
 
-          toc = subprocess.check_output(
-              [sys.executable, "-m", "PyInstaller.utils.cliutils.archive_viewer", "-l", "-b", str(exe)],
-              text=True,
-              encoding="utf-8",
-              errors="replace",
-          )
-          toc_norm = toc.replace("/", "\\").lower()
+          bundle = exe.parent / "_internal"
           required_entries = [
-              "pyqt6\\qt6\\plugins\\platforms\\qwindows.dll",
-              "tape-decode-rust.ico",
-              "decode-rust-gui.ico",
+              "PyQt6/Qt6/plugins/platforms/qwindows.dll",
+              "resources/icon/tape-decode-rust.ico",
+              "resources/icon/tape-decode-rust-256.png",
           ]
-          missing = [entry for entry in required_entries if entry not in toc_norm]
+          missing = [entry for entry in required_entries if not (bundle / entry).is_file()]
           if missing:
               raise SystemExit(f"missing bundled icon/plugin entries: {missing}")
 
@@ -191,7 +183,7 @@ jobs:
               raise SystemExit(f"exe missing embedded icon resources: ids={res_ids}")
 
           # The bundled .ico fallback (used by the launcher runtime) is a valid, Qt-loadable icon.
-          src_ico = pathlib.Path("resources/icon/tape-decode-rust.ico")
+          src_ico = bundle / "resources/icon/tape-decode-rust.ico"
           fallback = QIcon(str(src_ico))
           fb_sizes = [(s.width(), s.height()) for s in fallback.availableSizes()]
           if fallback.isNull() or not fb_sizes:
@@ -202,25 +194,32 @@ jobs:
           '@
           python -c $code
 
-      - name: Package versioned EXE ZIP
+      - name: Package versioned Windows ZIP
         shell: pwsh
         run: |
           $Version = '${{ steps.version.outputs.version }}'
-          $ExeName = "decode-rust-gui-windows_${Version}_${{ matrix.artifact_suffix }}.exe"
-          Move-Item -Path dist\decode-rust-gui.exe -Destination "dist\$ExeName" -Force
-          $ZipName = "decode-rust-gui-windows_${Version}_${{ matrix.artifact_suffix }}.zip"
-          Compress-Archive -Path @("dist\$ExeName") -DestinationPath $ZipName -Force
+          $Folder = "decode-rust-gui-windows_${Version}_${{ matrix.artifact_suffix }}"
+          $ZipName = "$Folder.zip"
+          if (-not (Test-Path "dist\decode-rust-gui\decode-rust-gui.exe")) {
+            Write-Error "decode-rust-gui.exe not produced"
+            Get-ChildItem dist -ErrorAction SilentlyContinue
+            exit 1
+          }
+          # One folder in the ZIP, named like the ZIP: the EXE with _internal beside it.
+          $Staged = Join-Path $PWD "dist\$Folder"
+          if (Test-Path $Staged) { Remove-Item $Staged -Recurse -Force }
+          Copy-Item dist\decode-rust-gui $Staged -Recurse
+          if (Test-Path $ZipName) { Remove-Item $ZipName -Force }
           Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($Staged, (Join-Path $PWD $ZipName), [System.IO.Compression.CompressionLevel]::Optimal, $true)
+          Remove-Item $Staged -Recurse -Force
           $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $ZipName))
           try {
-            if ($zip.Entries.Count -ne 1) {
-              throw "Expected 1 entry in $ZipName, found $($zip.Entries.Count)"
-            }
-            foreach ($entry in $zip.Entries) {
-              if ($entry.FullName.Contains('/') -or $entry.FullName.Contains('\')) {
-                throw "ZIP entry is nested; expected flat layout: $($entry.FullName)"
-              }
-            }
+            $names = $zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') }
+            $outside = $names | Where-Object { -not $_.StartsWith("$Folder/") }
+            if ($outside) { throw "ZIP entries outside ${Folder}: $($outside | Select-Object -First 3)" }
+            if ($names -notcontains "$Folder/decode-rust-gui.exe") { throw "No $Folder/decode-rust-gui.exe in $ZipName" }
+            if (-not ($names | Where-Object { $_.StartsWith("$Folder/_internal/") })) { throw "No $Folder/_internal in $ZipName" }
           } finally {
             $zip.Dispose()
           }

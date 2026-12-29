@@ -176,10 +176,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path (Join-Path $hostPlugins 'platforms') | Out-Null
           $env:QT_PLUGIN_PATH = $hostPlugins
           $env:QT_QPA_PLATFORM_PLUGIN_PATH = Join-Path $hostPlugins 'platforms'
-          $foreignDlls = 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll' | ForEach-Object { Join-Path 'dist' $_ }
+          $foreignDlls = 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll' | ForEach-Object { Join-Path 'dist\decode-rust-gui' $_ }
           $foreignDlls | ForEach-Object { Set-Content -Path $_ -Value 'not the bundled Qt' }
           try {
-            $out = & .\dist\decode-rust-gui.exe --selftest 2>&1
+            $out = & .\dist\decode-rust-gui\decode-rust-gui.exe --selftest 2>&1
             $selftestExit = $LASTEXITCODE
           } finally {
             $foreignDlls | Remove-Item -Force
@@ -195,30 +195,22 @@ jobs:
           $code = @'
           import os
           import pathlib
-          import subprocess
-          import sys
           import pefile
           from PyQt6.QtCore import QFileInfo
           from PyQt6.QtGui import QIcon
           from PyQt6.QtWidgets import QApplication, QFileIconProvider
 
-          exe = pathlib.Path("dist/decode-rust-gui.exe")
+          exe = pathlib.Path("dist/decode-rust-gui/decode-rust-gui.exe")
           if not exe.is_file():
               raise SystemExit(f"missing launcher executable: {exe}")
 
-          toc = subprocess.check_output(
-              [sys.executable, "-m", "PyInstaller.utils.cliutils.archive_viewer", "-l", "-b", str(exe)],
-              text=True,
-              encoding="utf-8",
-              errors="replace",
-          )
-          toc_norm = toc.replace("/", "\\").lower()
+          bundle = exe.parent / "_internal"
           required_entries = [
-              "pyqt6\\qt6\\plugins\\platforms\\qwindows.dll",
-              "tape-decode-rust.ico",
-              "decode-rust-gui.ico",
+              "PyQt6/Qt6/plugins/platforms/qwindows.dll",
+              "resources/icon/tape-decode-rust.ico",
+              "resources/icon/tape-decode-rust-256.png",
           ]
-          missing = [entry for entry in required_entries if entry not in toc_norm]
+          missing = [entry for entry in required_entries if not (bundle / entry).is_file()]
           if missing:
               raise SystemExit(f"missing bundled icon/plugin entries: {missing}")
 
@@ -244,7 +236,7 @@ jobs:
               raise SystemExit(f"exe missing embedded icon resources: ids={res_ids}")
 
           # The bundled .ico fallback (used by the launcher runtime) is a valid, Qt-loadable icon.
-          src_ico = pathlib.Path("resources/icon/tape-decode-rust.ico")
+          src_ico = bundle / "resources/icon/tape-decode-rust.ico"
           fallback = QIcon(str(src_ico))
           fb_sizes = [(s.width(), s.height()) for s in fallback.availableSizes()]
           if fallback.isNull() or not fb_sizes:
@@ -259,26 +251,28 @@ jobs:
         shell: pwsh
         run: |
           $Version = '${{ steps.version.outputs.version }}'
-          $ExeName = "decode-rust-gui-windows_${Version}_${{ matrix.artifact_suffix }}.exe"
-          $ZipName = "decode-rust-gui-windows_${Version}_${{ matrix.artifact_suffix }}.zip"
-          if (-not (Test-Path "dist\decode-rust-gui.exe")) {
+          $Folder = "decode-rust-gui-windows_${Version}_${{ matrix.artifact_suffix }}"
+          $ZipName = "$Folder.zip"
+          if (-not (Test-Path "dist\decode-rust-gui\decode-rust-gui.exe")) {
             Write-Error "decode-rust-gui.exe not produced"
             Get-ChildItem dist -ErrorAction SilentlyContinue
             exit 1
           }
-          Move-Item -Path dist\decode-rust-gui.exe -Destination "dist\$ExeName" -Force
-          Compress-Archive -Path @("dist\$ExeName") -DestinationPath $ZipName -Force
+          # One folder in the ZIP, named like the ZIP: the EXE with _internal beside it.
+          $Staged = Join-Path $PWD "dist\$Folder"
+          if (Test-Path $Staged) { Remove-Item $Staged -Recurse -Force }
+          Copy-Item dist\decode-rust-gui $Staged -Recurse
+          if (Test-Path $ZipName) { Remove-Item $ZipName -Force }
           Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($Staged, (Join-Path $PWD $ZipName), [System.IO.Compression.CompressionLevel]::Optimal, $true)
+          Remove-Item $Staged -Recurse -Force
           $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $ZipName))
           try {
-            if ($zip.Entries.Count -ne 1) {
-              throw "Expected 1 entry in $ZipName, found $($zip.Entries.Count)"
-            }
-            foreach ($entry in $zip.Entries) {
-              if ($entry.FullName.Contains('/') -or $entry.FullName.Contains('\')) {
-                throw "ZIP entry is nested; expected flat layout: $($entry.FullName)"
-              }
-            }
+            $names = $zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') }
+            $outside = $names | Where-Object { -not $_.StartsWith("$Folder/") }
+            if ($outside) { throw "ZIP entries outside ${Folder}: $($outside | Select-Object -First 3)" }
+            if ($names -notcontains "$Folder/decode-rust-gui.exe") { throw "No $Folder/decode-rust-gui.exe in $ZipName" }
+            if (-not ($names | Where-Object { $_.StartsWith("$Folder/_internal/") })) { throw "No $Folder/_internal in $ZipName" }
           } finally {
             $zip.Dispose()
           }
@@ -292,9 +286,7 @@ jobs:
             choco install innosetup -y --no-progress
             $Iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           }
-          # The EXE was renamed for the ZIP; the installer wants the original name.
-          $Exe = Get-ChildItem dist -Filter "decode-rust-gui-windows_*.exe" | Select-Object -First 1
-          & $Iscc "/DAppVersion=$Version" "/DArch=${{ matrix.artifact_suffix }}" "/DSourceExe=$($Exe.FullName)" "/DOutDir=$PWD" resources\windows\decode-rust-gui.iss
+          & $Iscc "/DAppVersion=$Version" "/DArch=${{ matrix.artifact_suffix }}" "/DSourceDir=$PWD\dist\decode-rust-gui" "/DOutDir=$PWD" resources\windows\decode-rust-gui.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path "decode-rust-gui-windows_${Version}_${{ matrix.artifact_suffix }}_setup.exe")) { Write-Error "installer not produced"; exit 1 }
 
@@ -478,7 +470,7 @@ jobs:
           export QT_PLUGIN_PATH="$RUNNER_TEMP/host-qt/plugins"
           export QT_QPA_PLATFORM_PLUGIN_PATH="$RUNNER_TEMP/host-qt/plugins/platforms"
           set +e
-          ./dist/decode-rust-gui --selftest > /tmp/decode-rust-gui_selftest.txt 2>&1
+          ./dist/decode-rust-gui/decode-rust-gui --selftest > /tmp/decode-rust-gui_selftest.txt 2>&1
           _st=$?
           set -e
           echo "--- selftest output (exit $_st) ---"
@@ -496,12 +488,15 @@ jobs:
 
           rm -rf AppDir squashfs-root
           mkdir -p AppDir/usr/bin \
+            AppDir/usr/lib \
             AppDir/usr/share/applications \
             AppDir/usr/share/icons/hicolor/256x256/apps \
             AppDir/resources/icon
 
-          cp dist/decode-rust-gui AppDir/usr/bin/decode-rust-gui
-          chmod +x AppDir/usr/bin/decode-rust-gui
+          # The launcher's folder as it is: it runs from the mounted image with nothing to unpack.
+          cp -a dist/decode-rust-gui AppDir/usr/lib/decode-rust-gui
+          ln -s ../lib/decode-rust-gui/decode-rust-gui AppDir/usr/bin/decode-rust-gui
+          test -x AppDir/usr/bin/decode-rust-gui
 
           cp resources/appimage/decode-rust-gui.desktop AppDir/usr/share/applications/decode-rust-gui.desktop
           cp resources/appimage/AppRun AppDir/AppRun
@@ -563,7 +558,7 @@ jobs:
           test -f "${ZIP_NAME}"
           test "$(unzip -Z1 "${ZIP_NAME}" | wc -l)" -eq 1
 
-          # Debian package of the same onefile launcher.
+          # Debian package of the same launcher folder.
           DEB_ARCH="${{ matrix.arch }}"; [ "$DEB_ARCH" = "x86_64" ] && DEB_ARCH=amd64
           sh scripts/release/build-deb.sh "${BUILD_VERSION}" "$DEB_ARCH" dist/decode-rust-gui .
           dpkg-deb --info decode-rust-gui-linux_*_"${DEB_ARCH}".deb

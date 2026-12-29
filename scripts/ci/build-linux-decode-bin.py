@@ -113,12 +113,13 @@ def main() -> None:
     tape_decode_bin = _resolve_tape_decode_bin()
     print(f"Bundling default {tape_decode_bin}")
 
+    # A folder bundle (dist/decode-rust-gui/ with the executable and
+    # _internal/): the launcher starts from the files as they lie, with nothing
+    # to unpack. Of Qt it holds what the imported modules need (QtCore, QtGui,
+    # QtWidgets, QtMultimedia and their plugins), which PyInstaller's PyQt6
+    # hooks collect.
     pyi_args: list[str] = [
         "decode.py",
-        "--collect-all",
-        "PyQt6",
-        "--collect-all",
-        "PyQt6-Qt6",
         "--hidden-import",
         "decode_launcher",
         "--hidden-import",
@@ -139,31 +140,16 @@ def main() -> None:
         f"{tape_decode_bin}{_platform_sep()}.",
         "--add-data",
         f"crates/tape-decode-cli/src/profiles/profiles.json{_platform_sep()}.",
-        # Bundle icon assets so _resolve_icon_path can find them inside onefile bundles
+        # The window icon for _resolve_icon_path, in resources/icon of the bundle.
         "--add-data",
-        f"resources/icon/tape-decode-rust-256.png{_platform_sep()}resources/icon/tape-decode-rust-256.png",
-        "--add-data",
-        f"resources/icon/tape-decode-rust-256.png{_platform_sep()}tape-decode-rust-256.png",
-        "--add-data",
-        f"resources/icon/tape-decode-rust-256.png{_platform_sep()}decode-rust-gui.png",
+        f"resources/icon/tape-decode-rust-256.png{_platform_sep()}resources/icon",
         "--icon",
         "resources/icon/tape-decode-rust-256.png",
-        "--onefile",
+        "--onedir",
+        "-y",
         "--name",
         "decode-rust-gui",
     ]
-
-    # Explicitly ensure Qt platform plugins (especially libqxcb.so) are inside the bundle
-    # so that setting QT_QPA_PLATFORM_PLUGIN_PATH at runtime can find them.
-    try:
-        import PyQt6  # type: ignore
-        qt_root = os.path.join(os.path.dirname(PyQt6.__file__), "Qt6")
-        plugins_dir = os.path.join(qt_root, "plugins")
-        if os.path.isdir(plugins_dir):
-            pyi_args += ["--add-data", f"{plugins_dir}{_platform_sep()}PyQt6/Qt6/plugins"]
-            print(f"Adding Qt plugins from {plugins_dir}")
-    except Exception as exc:
-        print(f"Could not locate PyQt6 Qt plugins for collection: {exc}")
 
     # Bundle libglvnd GL shared libs (libEGL.so.1, libGL.so.1 + their internal
     # deps libGLdispatch.so, libGLX.so.0) so the Qt6 GUI lib can load on hosts

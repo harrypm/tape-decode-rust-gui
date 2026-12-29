@@ -460,12 +460,27 @@ default so the header rate is used.
   installs. It runs at startup unless **Update → Check at startup** is off
   (`QSettings` key `update/check_on_startup`) or
   `DECODE_RUST_GUI_NO_UPDATE_CHECK` is set.
-- `.deb`: `scripts/release/build-deb.sh` installs the onefile binary to
+- Every bundle is a PyInstaller folder bundle (`--onedir`: the executable
+  with `_internal` beside it; on macOS the `.app`), so the launcher starts
+  from its files as they lie. A single-file bundle unpacked itself into the
+  temporary folder on every start: 259 MB in 3,612 files on Windows, 3.6 s
+  to the window against 0.45 s for the folder. The build scripts name no Qt
+  package to collect whole: PyInstaller's PyQt6 hooks take what the imported
+  modules (QtCore, QtGui, QtWidgets, QtMultimedia) and their plugins need,
+  149 MB in 242 files on Windows.
+- The Windows EXE is a console program, so `list-profiles` and
+  `--selftest` write to the terminal they are run in; started from Explorer
+  or a shortcut its own console window is hidden by the bootloader
+  (`--hide-console hide-early`).
+- The Windows portable ZIP holds one folder named like the ZIP; the AppImage
+  holds the folder in `usr/lib/decode-rust-gui` with a `usr/bin` link.
+- `.deb`: `scripts/release/build-deb.sh` installs the launcher folder to
   `/usr/lib/decode-rust-gui/` with a `/usr/bin` link, the desktop file and the
   icon. Debian versions must start with a digit; non-numeric versions become
   `0~<version>`.
-- Windows installer: `resources/windows/decode-rust-gui.iss` (Inno Setup 6),
-  per-user by default, Start Menu shortcut, optional desktop shortcut, x64 or
+- Windows installer: `resources/windows/decode-rust-gui.iss` (Inno Setup 6)
+  installs the launcher folder (and removes an installed `_internal` first,
+  so no file of an older version stays), per-user by default, Start Menu shortcut, optional desktop shortcut, x64 or
   arm64 by `/DArch`. CI installs Inno Setup via Chocolatey when `iscc` is not
   on the runner.
 - The release job uploads `*.zip`, `*.dmg`, `*.tar.xz`, `*.deb` and

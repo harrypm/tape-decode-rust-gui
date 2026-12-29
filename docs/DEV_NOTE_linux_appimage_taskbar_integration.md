@@ -6,7 +6,7 @@ Written 2026-09-29 after porting the vhs-decode-dev fix to FLAC-Chop and tape-de
 Reference implementations
 - vhs-decode-dev: `vhsdecode/qt_identity.py`, `resources/appimage/decode/AppRun`, `vhs-decode.desktop`, `restore_points/linux_taskbar_icon_fix_2026-09-29.md` (commit bf06c12e, user-confirmed on Linux Mint).
 - FLAC-Chop (C++/Qt6): `gui/main.cpp`, `assets/appimage/AppRun`, `assets/appimage/flac-chop.desktop`.
-- tape-decode-rust (PyQt6 + PyInstaller onefile): `decode_launcher.py` (`_apply_linux_app_identity`), `resources/appimage/AppRun`, `resources/appimage/decode-rust-gui.desktop`.
+- tape-decode-rust (PyQt6 + PyInstaller folder bundle; WM_CLASS measured on it 2026-12-29: `decode-rust-gui, decode-rust-gui`, as on the single-file bundle before): `decode_launcher.py` (`_apply_linux_app_identity`), `resources/appimage/AppRun`, `resources/appimage/decode-rust-gui.desktop`.
 
 ## Symptom
 - Pinned launcher works, but the running window shows a placeholder icon in the taskbar, and/or pinning does not stick.
@@ -61,6 +61,6 @@ Which piece is broken depends on the app. Check first (do not assume):
 ## Gotchas
 - Old stray `*.cinnamon-generated.desktop` files keep shadowing; delete them and unpin/re-pin while the app is running.
 - The desktop file id (`<app>.desktop`), `Icon=`, `setDesktopFileName`, `StartupWMClass` (or its case-insensitive match to the reported class) and the icon file name must all agree.
-- Static/self-contained Qt builds and PyInstaller onefile change argv[0]/applicationFilePath: always measure WM_CLASS on the packaged build, not only from source.
+- Static/self-contained Qt builds and PyInstaller bundles change argv[0]/applicationFilePath: always measure WM_CLASS on the packaged build, not only from source.
 - The same `~/.local/share/applications/<app>.desktop` is shared by every copy of the AppImage; the last-run copy wins (by design).
 - Windows uses AppUserModelID and macOS the bundle; this recipe is Linux-only (`Q_OS_LINUX` / `sys.platform.startswith("linux")`).

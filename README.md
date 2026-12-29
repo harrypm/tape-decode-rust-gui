@@ -27,12 +27,12 @@ You can install for Windows / MacOS / Linux for x86 and ARM64 via self-contained
 
 | Platform | Installer | Portable |
 |---|---|---|
-| Windows | `decode-rust-gui-windows_<version>_<arch>_setup.exe` (Start Menu entry, uninstaller, per-user by default) | `decode-rust-gui-windows_<version>_<arch>.zip` (single EXE) |
+| Windows | `decode-rust-gui-windows_<version>_<arch>_setup.exe` (Start Menu entry, uninstaller, per-user by default) | `decode-rust-gui-windows_<version>_<arch>.zip` (a folder: unzip it anywhere and run `decode-rust-gui.exe` in it; keep `_internal` beside the EXE) |
 | Linux | `decode-rust-gui-linux_<version>_<amd64\|arm64>.deb` (`sudo apt install ./decode-rust-gui-linux_*.deb`) | `decode-rust-gui-linux_<version>_<arch>.zip` (AppImage) |
 | macOS | `decode-rust-gui-macos_<version>_<arch>.dmg` | |
 | Android (ARM64) | | `tape-decode-android_<version>_arm64.zip` (the `tape-decode` command-line decoder alone, for [Termux](https://termux.dev): see [docs/ANDROID.md](docs/ANDROID.md)) |
 
-Every desktop package is self-contained: the launcher bundles Qt, the profiles and the `tape-decode` binary (x86-64 builds carry one per [CPU feature level](https://en.wikipedia.org/wiki/X86-64#Microarchitecture_levels); Auto asks the baseline build for this CPU's level with `tape-decode cpu-level` and runs the highest build up to it. The launcher shows the level and greys out the builds the CPU cannot run; a level can still be forced).
+Every desktop package is self-contained and starts from its files as they lie, with nothing unpacked at start: the launcher bundles the parts of Qt it uses, the profiles and the `tape-decode` binary (x86-64 builds carry one per [CPU feature level](https://en.wikipedia.org/wiki/X86-64#Microarchitecture_levels); Auto asks the baseline build for this CPU's level with `tape-decode cpu-level` and runs the highest build up to it. The launcher shows the level and greys out the builds the CPU cannot run; a level can still be forced).
 
 The GUI checks GitHub for a newer release at startup and from **Update → Check for updates…**; it offers to open the download page and never installs anything by itself. Turn the startup check off with **Update → Check at startup**, or set `DECODE_RUST_GUI_NO_UPDATE_CHECK=1`.
 
@@ -631,10 +631,10 @@ python3 decode.py decode --profile PAL_VHS --luma-out out.tbc capture.flac
 
 ### Build/package notes
 
-- Windows EXE launcher bundle: `scripts/ci/build-windows-decode-bin.py`
+- Windows launcher bundle (folder `dist\decode-rust-gui` with the EXE and `_internal`): `scripts/ci/build-windows-decode-bin.py`
 - macOS app bundle launcher: `scripts/ci/build-macos-decode-bin.py`
-- Linux launcher binary for AppImage staging: `scripts/ci/build-linux-decode-bin.py`
-- Linux `.deb` around the launcher binary: `scripts/release/build-deb.sh <version> <amd64|arm64> dist/decode-rust-gui <out-dir>`
+- Linux launcher bundle (folder `dist/decode-rust-gui`) for the AppImage and the `.deb`: `scripts/ci/build-linux-decode-bin.py`
+- Linux `.deb` around the launcher folder: `scripts/release/build-deb.sh <version> <amd64|arm64> dist/decode-rust-gui <out-dir>`
 - Windows installer (Inno Setup): `resources/windows/decode-rust-gui.iss`
 - Shared Git version resolver (MISRC-style): `scripts/ci/git-version.sh`
 - Launcher version: CI writes the build version into `decode_version.py` before packaging; source runs report `dev` and never prompt for updates.
@@ -658,7 +658,7 @@ source .venv-launcher/bin/activate
 python -m pip install pyinstaller -r requirements-launcher.txt
 TAPE_DECODE_BIN=target/x86_64-unknown-linux-gnu/release/tape-decode \
   python scripts/ci/build-linux-decode-bin.py
-QT_QPA_PLATFORM=offscreen ./dist/decode-rust-gui --selftest
+QT_QPA_PLATFORM=offscreen ./dist/decode-rust-gui/decode-rust-gui --selftest
 sh scripts/release/build-deb.sh "$(scripts/ci/git-version.sh)" amd64 dist/decode-rust-gui dist
 ```
 
@@ -667,14 +667,14 @@ For Linux arm64 local builds, replace `x86_64-unknown-linux-gnu` with `aarch64-u
 Windows installer, from a Windows shell after the launcher build:
 
 ```powershell
-iscc /DAppVersion=<version> /DArch=x86_64 /DSourceExe=dist\decode-rust-gui.exe /DOutDir=. resources\windows\decode-rust-gui.iss
+iscc /DAppVersion=<version> /DArch=x86_64 "/DSourceDir=$PWD\dist\decode-rust-gui" "/DOutDir=$PWD" resources\windows\decode-rust-gui.iss
 ```
 
 GitHub Actions release formatting mirrors MISRC:
 - `workflow_dispatch` supports `create_release` and `release_tag` inputs.
 - Artifact names are versioned and architecture-scoped:
   - `decode-rust-gui-linux_<version>_<arch>.zip` (AppImage) and `decode-rust-gui-linux_<version>_<amd64|arm64>.deb`
-  - `decode-rust-gui-windows_<version>_<arch>.zip` (EXE) and `decode-rust-gui-windows_<version>_<arch>_setup.exe`
+  - `decode-rust-gui-windows_<version>_<arch>.zip` (the launcher folder) and `decode-rust-gui-windows_<version>_<arch>_setup.exe`
   - `decode-rust-gui-macos_<version>_<arch>.dmg`
   - `tape-decode-android_<version>_arm64.zip` (the command-line decoder, built and packed by `scripts/ci/build-android.sh <version> <out-dir>` with the Android NDK)
 - Version is resolved from tags (`v*`) or `scripts/ci/git-version.sh` fallback (`dev-<sha>` style).
