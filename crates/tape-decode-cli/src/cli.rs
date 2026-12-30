@@ -115,6 +115,8 @@ struct Cli {
 enum Command {
     /// Decode an RF capture.
     Decode(DecodeArgs),
+    /// Decode a capture of the composite video signal itself (CVBS), with a CVBS profile.
+    CvbsDecode(DecodeArgs),
     /// Decode the FM audio (VHS HiFi, Video8 and Hi8 AFM, Betamax HiFi) of an RF capture to an audio file.
     HifiDecode(crate::hifi::HifiDecodeArgs),
     /// Flatten a named profile and write it to a JSON file.
@@ -403,7 +405,8 @@ pub(crate) fn parse_frequency(value: &str) -> Result<f64> {
 
 pub fn run_cli() -> Result<()> {
     match Cli::parse().command {
-        Command::Decode(args) => run_decode(args),
+        Command::Decode(args) => run_decode(args, false),
+        Command::CvbsDecode(args) => run_decode(args, true),
         Command::HifiDecode(args) => crate::hifi::run(args),
         Command::WriteProfile(args) => run_write_profile(args),
         Command::ListProfiles(args) => run_list_profiles(args),
@@ -446,7 +449,9 @@ pub(crate) fn init_logging(debug: bool) {
         .try_init();
 }
 
-fn run_decode(mut cli: DecodeArgs) -> Result<()> {
+/// Decode a capture. With `cvbs_only` the profile must be one of a capture of
+/// the composite video signal itself.
+fn run_decode(mut cli: DecodeArgs, cvbs_only: bool) -> Result<()> {
     init_logging(cli.debug);
 
     // A FLAC capture states its RF rate (in kHz-as-Hz) in its header: use it
@@ -473,6 +478,9 @@ fn run_decode(mut cli: DecodeArgs) -> Result<()> {
     )?;
     let profile_system = system_name(&profile.sys_params);
     let baseband = profile.decoder_params.baseband;
+    if cvbs_only && !baseband {
+        bail!("cvbs-decode takes a CVBS profile (list-profiles names them *_CVBS); the profile given is of an RF recording, which decode decodes");
+    }
     // CVBS single-output formats: composite-colour formats (e.g. SMPTE Type C,
     // Quadruplex), and direct-composite SECAM (Type C / Quadruplex - the
     // demodulated composite carries the chroma block at the studio rest

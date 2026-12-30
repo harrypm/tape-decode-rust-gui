@@ -66,6 +66,7 @@ Usage: tape-decode <COMMAND>
 
 Commands:
   decode         Decode an RF capture
+  cvbs-decode    Decode a capture of the composite video signal itself (CVBS), with a CVBS profile
   hifi-decode    Decode the FM audio (VHS HiFi, Video8 and Hi8 AFM, Betamax HiFi) of an RF capture to an audio file
   write-profile  Flatten a named profile and write it to a JSON file
   list-profiles  List the names of all embedded profiles
@@ -751,7 +752,7 @@ Colour is decoded downstream from that single combined `.tbc` (e.g. `tbc-chroma-
 The `NTSC_CVBS`, `PAL_CVBS`, `MPAL_CVBS` (PAL-M) and `SECAM_CVBS` profiles decode a direct capture of a composite video signal, the port of vhs-decode's `cvbs-decode`: the samples are the video, so there is no FM demodulation, de-emphasis or dropout detection, and the sync, time base correction and output are the tape decoder's. Like the composite tape formats they write a single `.tbc`, at the capture's own sample rate (no resampling).
 
 ```bash
-tape-decode decode \
+tape-decode cvbs-decode \
   --luma-out decoded.tbc \
   --metadata-out decoded.tbc.json \
   --profile PAL_CVBS \
@@ -760,6 +761,7 @@ tape-decode decode \
   cvbs_capture.flac
 ```
 
+- `cvbs-decode` is `decode` for these profiles alone: it takes the same options, writes the same files and refuses a profile of an RF recording. `decode --profile PAL_CVBS` decodes the same.
 - The levels are measured from each field's sync tip and back porch, so the capture's gain and offset do not matter. `--no-auto-sync` takes them as recorded instead, with the sync tip at negative full scale and white near positive full scale.
 - `--clamp-agc` clamps every line to its blanking level and sets each field's gain from its sync depth, for captures whose level drifts or hums. `--agc-gain-factor` scales that gain (above 1 lowers white); `--agc-set-gain` fixes it, as the sync tip to blanking distance in fractions of the input's full scale.
 - NTSC lines are locked to the colour burst, which also gives each field its place in the four-field colour sequence (`fieldPhaseID`); `--disable-burst-hsync` leaves them on the sync alone.
