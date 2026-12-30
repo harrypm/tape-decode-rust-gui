@@ -46,6 +46,7 @@ args = parser.parse_args()
 sys.argv = sys.argv[:1]
 
 import decode_launcher  # noqa: E402
+from PyQt6 import sip  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QWidget  # noqa: E402
 
 app = QApplication(sys.argv)
@@ -65,7 +66,9 @@ def snapshot() -> dict[int, tuple[str, int, int, int, int]]:
     for child in window.findChildren(QWidget):
         if child.isVisible():
             origin = child.mapTo(window, child.rect().topLeft())
-            shapes[id(child)] = (
+            # Keyed by the widget itself: the Python object of a widget Qt made
+            # (the tab bar) lives no longer than this loop, and its id is used again.
+            shapes[sip.unwrapinstance(child)] = (
                 type(child).__name__,
                 origin.x(),
                 origin.y(),
@@ -238,39 +241,39 @@ offered = (
     offered
     and selector.profile() == "NTSC_HI8"
     and window.decode_hifi_check.isEnabled()
-    and [window.tab_bar.tabText(index) for index in range(window.tab_bar.count())] == ["Video decode", "Log"]
-    and window.pages.count() == 2
+    and [window.tabs.tabText(index) for index in range(window.tabs.count())] == ["Video Decode", "Log"]
+    and window.tabs.count() == 2
 )
 print("OK: Decode HiFi offered for Hi8, not for VHS" if offered else f"FAIL: Decode HiFi offered wrongly ({selector.profile()})")
 
 # The HiFi decoder tab goes between the form and the Log, whose page stays in view.
-window.tab_bar.setCurrentIndex(1)
+window.tabs.setCurrentIndex(1)
 window.decode_hifi_check.setChecked(True)
 pump(0.5)
 panel = window._hifi_panel
-log_kept = window.pages.currentWidget() is window.log_panel and window.tab_bar.currentIndex() == 2
-window.tab_bar.setCurrentIndex(0)
+log_kept = window.tabs.currentWidget() is window.log_panel and window.tabs.currentIndex() == 2
+window.tabs.setCurrentIndex(0)
 tab_ok = (
     panel is not None
     and log_kept
-    and window.pages.currentIndex() == 0
-    and [window.tab_bar.tabText(index) for index in range(window.tab_bar.count())]
-    == ["Video decode", "HiFi decoder", "Log"]
-    and window.pages.count() == 3
-    and window.pages.indexOf(window.log_panel) == 2
+    and window.tabs.currentIndex() == 0
+    and [window.tabs.tabText(index) for index in range(window.tabs.count())]
+    == ["Video Decode", "HiFi Decoder", "Log"]
+    and window.tabs.count() == 3
+    and window.tabs.indexOf(window.log_panel) == 2
     and window.hifi_with_video_check.isChecked()
     and panel.file_input_textbox.text() == "/x/NTSC_Hi8_Tape_03_40msps.flac"
     and not panel.file_input_textbox.isVisible()
     and panel.format_combo.currentText() == decode_hifi_gui.FORMAT_8MM
     and panel.standard_combo.currentText() == "NTSC"
     and panel.file_output_textbox.text() == str(Path("/x/NTSC_Hi8_Tape_03_40msps_audio.flac"))
-    and "HiFi decoder tab" in window._preview_command(window._selected_tool())
+    and "HiFi Decoder tab" in window._preview_command(window._selected_tool())
 )
 print("OK: HiFi decoder tab on the form's capture" if tab_ok else "FAIL: HiFi decoder tab")
 
 # The tab has no buttons of its own to run its decode and no preview, and
 # shows the sections it starts with whole.
-window.tab_bar.setCurrentIndex(1)
+window.tabs.setCurrentIndex(1)
 pump(0.3)
 cut = panel.sections_area.verticalScrollBar().maximum() if panel is not None else -1
 bare_ok = (
@@ -308,7 +311,7 @@ if panel is not None:
     panel.normalize_checkbox.setChecked(False)
     panel._set_defaults()
 print("OK: the HiFi-Decode window opens set as the tab" if window_set_ok else "FAIL: HiFi-Decode window from the tab")
-window.tab_bar.setCurrentIndex(0)
+window.tabs.setCurrentIndex(0)
 
 # Start starts the tab's decode with the video decode, or neither. With Decode
 # with the video unticked it starts the tab's decode alone on that tab, and
@@ -322,17 +325,17 @@ answer = [True]
 if panel is not None:
     panel.start_decode = lambda confirm_overwrite=True: started.append(confirm_overwrite) or answer[0]
 window._start_selected_tool()
-together = (len(launched), started) == (1, [True]) and window.pages.currentWidget() is window.log_panel
+together = (len(launched), started) == (1, [True]) and window.tabs.currentWidget() is window.log_panel
 window.overwrite_check.setChecked(True)
 answer[0] = False
 window._start_selected_tool()
-neither = (len(launched), started) == (1, [True, False]) and window.pages.currentIndex() == 1
+neither = (len(launched), started) == (1, [True, False]) and window.tabs.currentIndex() == 1
 window.hifi_with_video_check.setChecked(False)
 window._start_selected_tool()
-audio_alone = (len(launched), started) == (1, [True, False, False]) and window.pages.currentIndex() == 1
-window.tab_bar.setCurrentIndex(0)
+audio_alone = (len(launched), started) == (1, [True, False, False]) and window.tabs.currentIndex() == 1
+window.tabs.setCurrentIndex(0)
 window._start_selected_tool()
-alone = (len(launched), started) == (2, [True, False, False]) and "HiFi decoder tab" not in window._preview_command(
+alone = (len(launched), started) == (2, [True, False, False]) and "HiFi Decoder tab" not in window._preview_command(
     window._selected_tool()
 )
 launch_ok = together and neither and audio_alone and alone
@@ -361,27 +364,27 @@ pump(2.0)
 follows = (
     follows
     and selector.profile() == "NTSC_SUPERBETA"
-    and window.tab_bar.count() == 3
+    and window.tabs.count() == 3
     and panel.format_combo.currentText() == decode_hifi_gui.FORMAT_BETAMAX
     and panel.standard_combo.currentText() == "NTSC"
 )
 # The tab goes while it is in view: the form takes its place.
-window.tab_bar.setCurrentIndex(1)
+window.tabs.setCurrentIndex(1)
 window.input_edit.setText("/x/PAL_Betamax_Tape_02_40msps.flac")
 pump(2.0)
 follows = (
     follows
     and selector.profile() == "PAL_BETAMAX"
     and not window.decode_hifi_check.isEnabled()
-    and window.tab_bar.count() == 2
-    and window.pages.count() == 2
-    and window.tab_bar.currentIndex() == 0
-    and window.pages.currentIndex() == 0
-    and window.pages.indexOf(window.log_panel) == 1
+    and window.tabs.count() == 2
+    and window.tabs.count() == 2
+    and window.tabs.currentIndex() == 0
+    and window.tabs.currentIndex() == 0
+    and window.tabs.indexOf(window.log_panel) == 1
 )
 window.input_edit.setText("/x/VHS_NTSC_SP_Tape_03_40msps.flac")
 pump(2.0)
-follows = follows and window.tab_bar.count() == 2 and window.pages.count() == 2
+follows = follows and window.tabs.count() == 2 and window.tabs.count() == 2
 print("OK: the tab follows the form" if follows else "FAIL: the tab does not follow the form")
 
 decode_ok = True
@@ -440,7 +443,7 @@ if args.capture is not None and panel is not None:
 
         window.hifi_with_video_check.setChecked(False)
         window.overwrite_check.setChecked(True)
-        window.tab_bar.setCurrentIndex(window.pages.indexOf(window._hifi_page))
+        window.tabs.setCurrentIndex(window.tabs.indexOf(window._hifi_page))
         panel.threads_spinbox.setValue(1)
         launched.clear()
         window.start_button.click()
@@ -467,7 +470,7 @@ if args.capture is not None and panel is not None:
             and buttons() == (True, False, False, "Pause")
             and window.status_label.text().startswith("HiFi: Stopped at ")
             and "[hifi-decode] Stopped at " in window.log_panel.text()
-            and window.pages.currentWidget() is window._hifi_page
+            and window.tabs.currentWidget() is window._hifi_page
             and not notices
         )
         decode_ok = decode_ok and all(steps)
@@ -478,7 +481,7 @@ if args.capture is not None and panel is not None:
         )
         window.hifi_with_video_check.setChecked(True)
         window.overwrite_check.setChecked(False)
-        window.tab_bar.setCurrentIndex(0)
+        window.tabs.setCurrentIndex(0)
 window.log_panel.start = start_command
 
 # The Log tab. Colour sequences come out of the text, whole or cut in two.
@@ -564,7 +567,7 @@ def transport() -> tuple:
         window.pause_button.isEnabled(),
         window.stop_button.isEnabled(),
         window.pause_button.text(),
-        window.tab_bar.tabText(window.pages.indexOf(log)),
+        window.tabs.tabText(window.tabs.indexOf(log)),
     )
 
 
@@ -583,7 +586,7 @@ with tempfile.TemporaryDirectory(prefix="launcher_check_") as folder:
     tab_notices: list = []
     panel.generic_message_box = lambda title, message, *rest, **more: tab_notices.append((title, message))
     window.hifi_with_video_check.setChecked(False)
-    window.tab_bar.setCurrentIndex(window.pages.indexOf(window._hifi_page))
+    window.tabs.setCurrentIndex(window.tabs.indexOf(window._hifi_page))
     window.start_button.click()
     end = time.monotonic() + 60.0
     while panel.busy() and time.monotonic() < end:
@@ -591,7 +594,7 @@ with tempfile.TemporaryDirectory(prefix="launcher_check_") as folder:
     hifi_failed_ok = (
         not tab_notices
         and not boxes
-        and window.pages.currentWidget() is log
+        and window.tabs.currentWidget() is log
         and "[hifi-decode] $ " in log.text()
         and "[hifi-decode] The decode failed. tape-decode ended with exit code " in log.text()
         and window.status_label.text() == "HiFi: The decode failed."
@@ -611,14 +614,14 @@ log.clear_button.click()
 pick_tool("list-profiles")
 window.extra_args_edit.setText("")
 pump(0.3)
-window.tab_bar.setCurrentIndex(0)
+window.tabs.setCurrentIndex(0)
 window.start_button.click()
 wait_for_log(60.0)
 listed = log.text()
 run_ok = (
     not boxes
     and not log.busy()
-    and window.pages.currentWidget() is log
+    and window.tabs.currentWidget() is log
     and listed.startswith("$ ")
     and "list-profiles" in listed.splitlines()[0]
     and "\nPAL_VHS\n" in listed
@@ -636,21 +639,21 @@ print(
 
 # A command that ends well leaves the tab in view where it is.
 window.start_button.click()
-window.tab_bar.setCurrentIndex(0)
+window.tabs.setCurrentIndex(0)
 wait_for_log(60.0)
-run_ok = run_ok and window.pages.currentIndex() == 0
-print("OK: a command that ends well leaves the tab in view" if window.pages.currentIndex() == 0 else "FAIL: the Log tab was brought into view")
+run_ok = run_ok and window.tabs.currentIndex() == 0
+print("OK: a command that ends well leaves the tab in view" if window.tabs.currentIndex() == 0 else "FAIL: the Log tab was brought into view")
 
 # A command that fails says so and brings the Log into view; the text of the
 # run before it stays.
 window.extra_args_edit.setText("--no-such-option")
 pump(0.3)
 window.start_button.click()
-window.tab_bar.setCurrentIndex(0)
+window.tabs.setCurrentIndex(0)
 wait_for_log(60.0)
 failed_ok = (
     not boxes
-    and window.pages.currentWidget() is log
+    and window.tabs.currentWidget() is log
     and "\nPAL_VHS\n" in log.text()
     and "--no-such-option" in log.text()
     and "process finished with exit code 2 after" in log.text()

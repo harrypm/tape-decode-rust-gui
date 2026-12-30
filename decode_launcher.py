@@ -69,8 +69,7 @@ try:
         QFileDialog,
         QFileIconProvider,
         QGridLayout,
-        QGroupBox,
-        QHBoxLayout,
+            QHBoxLayout,
         QLabel,
         QLineEdit,
         QMenuBar,
@@ -80,7 +79,7 @@ try:
         QSpinBox,
         QStackedWidget,
         QStyleFactory,
-        QTabBar,
+        QTabWidget,
         QVBoxLayout,
         QWidget,
     )
@@ -140,6 +139,8 @@ TOOLS = [
 ]
 
 # The name of the tab with the started command's output.
+FORM_TAB = "Video Decode"
+HIFI_TAB = "HiFi Decoder"
 LOG_TAB = "Log"
 # What marks the lines of the HiFi decoder tab's decode in the Log.
 HIFI_LOG_SOURCE = "hifi-decode"
@@ -442,7 +443,7 @@ HIFI_DROPOUT_OPTIONS = [
 HIFI_AUDIO_SUFFIXES = (".flac", ".wav")
 DECODE_HIFI_TIP = (
     "Video8 and Hi8 captures, and those of NTSC Betamax and SuperBeta tapes recorded\n"
-    "with HiFi, hold the FM audio with the video. Ticked, a HiFi decoder tab decodes\n"
+    "with HiFi, hold the FM audio with the video. Ticked, a HiFi Decoder tab decodes\n"
     "it from this capture: together with the video decode, or by itself when Start\n"
     "is pressed on that tab with Decode with the video unticked.\n"
     "VHS HiFi is a capture of its own: use a hifi-decode tool for it."
@@ -836,7 +837,7 @@ class DecodeLauncherWindow(QWidget):
         self.start_button = QPushButton("Start")
         self.start_button.setToolTip(
             "Run the selected tool. Its output is shown on the Log tab.\n"
-            "With a HiFi decoder tab: its decode too, or alone, as Decode with the video on that tab sets."
+            "With a HiFi Decoder tab: its decode too, or alone, as Decode with the video on that tab sets."
         )
         self.pause_button = QPushButton("Pause")
         self.pause_button.setToolTip(
@@ -899,9 +900,8 @@ class DecodeLauncherWindow(QWidget):
     def _build_layout(self) -> None:
         root = QVBoxLayout()
 
-        launch_group = QGroupBox("")
-        launch_layout = QGridLayout()
-        launch_group.setLayout(launch_layout)
+        launch_form = QWidget()
+        launch_layout = QGridLayout(launch_form)
 
         launch_layout.addWidget(QLabel("Tool"), 0, 0)
         launch_layout.addWidget(self.tool_combo, 0, 1, 1, 3)
@@ -1032,42 +1032,33 @@ class DecodeLauncherWindow(QWidget):
         action_row.addWidget(self.launch_tbc_tools_button)
         action_row.addWidget(self.close_button)
 
-        # The form is the first page and the Log, with the output of the
+        # The form is the first tab and the Log, with the output of the
         # started command, the last; Decode HiFi adds the HiFi decoder tab
-        # between them.
+        # between them. The tabs' pane is the one frame around a page.
         # The form keeps its height at the top of its page; the other tabs
         # take whatever height the window is given.
         form_page = QWidget()
         form_layout = QVBoxLayout(form_page)
         form_layout.setContentsMargins(0, 0, 0, 0)
-        form_layout.addWidget(launch_group)
+        form_layout.addWidget(launch_form)
         form_layout.addStretch(1)
         self.log_panel = LogPanel()
-        self.tab_bar = QTabBar()
-        self.tab_bar.setExpanding(False)
-        self.tab_bar.addTab("Video decode")
-        self.tab_bar.addTab(LOG_TAB)
-        self.pages = QStackedWidget()
-        self.pages.addWidget(form_page)
-        self.pages.addWidget(self.log_panel)
-        self.tab_bar.currentChanged.connect(self.pages.setCurrentIndex)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(form_page, FORM_TAB)
+        self.tabs.addTab(self.log_panel, LOG_TAB)
         self.log_panel.stateChanged.connect(self._on_log_state)
         self.log_panel.lineWritten.connect(self._on_log_line)
 
-        # The status label lies over the empty right end of the tab bar.
+        # The status label is the right end of the tab bar, its text level
+        # with the tabs' and clear of the pane's corner.
+        self.status_label.setContentsMargins(0, 0, 6, 5)
         self.status_label.setFixedWidth(
-            self.status_label.fontMetrics().horizontalAdvance(STATUS_WIDEST) + 12
+            self.status_label.fontMetrics().horizontalAdvance(STATUS_WIDEST) + 18
         )
-        tab_row = QGridLayout()
-        tab_row.setContentsMargins(0, 0, 0, 0)
-        tab_row.addWidget(self.tab_bar, 0, 0)
-        tab_row.addWidget(
-            self.status_label, 0, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-        )
+        self.tabs.setCornerWidget(self.status_label, Qt.Corner.TopRightCorner)
 
         root.setMenuBar(self._build_menu_bar())
-        root.addLayout(tab_row)
-        root.addWidget(self.pages, 1)
+        root.addWidget(self.tabs, 1)
         root.addLayout(action_row)
         self.setLayout(root)
 
@@ -1766,7 +1757,7 @@ class DecodeLauncherWindow(QWidget):
                 if target_dir:
                     suffix_parts.append(f"CARGO_TARGET_DIR={target_dir}")
             if tool.subcommand == "decode" and self._hifi_starts_with_video():
-                suffix_parts.append("also starts the HiFi decoder tab")
+                suffix_parts.append("also starts the HiFi Decoder tab")
             preview = joined
             if suffix_parts:
                 preview = f"{joined}    [{'  '.join(suffix_parts)}]"
@@ -2025,27 +2016,17 @@ class DecodeLauncherWindow(QWidget):
     def _refresh_hifi_tab(self, wanted: bool) -> None:
         """Add or take away the HiFi decoder tab, and give its panel the
         form's capture. A tab whose decode is running stays until it ends."""
-        shown = self._hifi_page is not None and self.pages.indexOf(self._hifi_page) >= 0
-        add = wanted and not shown
-        remove = shown and not wanted and not self._hifi_panel.busy()
-        if add or remove:
-            # The page in view stays in view, whatever its place becomes; the
-            # form takes over from a HiFi decoder tab that goes.
-            viewed = self.pages.currentWidget()
-            self.tab_bar.blockSignals(True)
-            if add:
-                if self._hifi_page is None:
-                    self._create_hifi_page()
-                place = self.pages.indexOf(self.log_panel)
-                self.pages.insertWidget(place, self._hifi_page)
-                self.tab_bar.insertTab(place, "HiFi decoder")
-            else:
-                self.tab_bar.removeTab(self.pages.indexOf(self._hifi_page))
-                self.pages.removeWidget(self._hifi_page)
-            place = max(0, self.pages.indexOf(viewed))
-            self.tab_bar.setCurrentIndex(place)
-            self.tab_bar.blockSignals(False)
-            self.pages.setCurrentIndex(place)
+        shown = self._hifi_page is not None and self.tabs.indexOf(self._hifi_page) >= 0
+        # The page in view stays in view, whatever its place becomes; the
+        # form takes over from a HiFi decoder tab that goes.
+        if wanted and not shown:
+            if self._hifi_page is None:
+                self._create_hifi_page()
+            self.tabs.insertTab(self.tabs.indexOf(self.log_panel), self._hifi_page, HIFI_TAB)
+        elif shown and not wanted and not self._hifi_panel.busy():
+            if self.tabs.currentWidget() is self._hifi_page:
+                self.tabs.setCurrentIndex(0)
+            self.tabs.removeTab(self.tabs.indexOf(self._hifi_page))
         if wanted:
             self._give_hifi_panel()
 
@@ -2055,7 +2036,7 @@ class DecodeLauncherWindow(QWidget):
         panel = HifiDecodeWindow(level=self._selected_microarch_level, embedded=True)
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(6, 6, 6, 0)
+        layout.setContentsMargins(6, 6, 6, 6)
         top_row = QHBoxLayout()
         top_row.addWidget(self.hifi_with_video_check)
         top_row.addStretch(1)
@@ -2117,7 +2098,7 @@ class DecodeLauncherWindow(QWidget):
         return (
             self._is_decode_tool()
             and self._hifi_page is not None
-            and self.pages.indexOf(self._hifi_page) >= 0
+            and self.tabs.indexOf(self._hifi_page) >= 0
             and self.hifi_with_video_check.isChecked()
         )
 
@@ -2128,7 +2109,7 @@ class DecodeLauncherWindow(QWidget):
         # The form's overwrite choice is the audio file's too.
         if self._hifi_panel.start_decode(confirm_overwrite=not self.overwrite_check.isChecked()):
             return True
-        self.tab_bar.setCurrentIndex(self.pages.indexOf(self._hifi_page))
+        self.tabs.setCurrentWidget(self._hifi_page)
         return False
 
     def _on_hifi_started(self, command: list) -> None:
@@ -2153,14 +2134,14 @@ class DecodeLauncherWindow(QWidget):
             self._show_log()
 
     def _show_log(self) -> None:
-        self.tab_bar.setCurrentIndex(self.pages.indexOf(self.log_panel))
+        self.tabs.setCurrentWidget(self.log_panel)
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt override)
         running = [
             name
             for name, state in (
                 ("The command on the Log tab", self.log_panel.state()),
-                ("The decode of the HiFi decoder tab", self._hifi_state()),
+                ("The decode of the HiFi Decoder tab", self._hifi_state()),
             )
             if state != IDLE
         ]
@@ -2206,8 +2187,8 @@ class DecodeLauncherWindow(QWidget):
 
     def _on_log_state(self) -> None:
         state = self.log_panel.state()
-        index = self.pages.indexOf(self.log_panel)
-        self.tab_bar.setTabText(index, LOG_TAB if state == IDLE else f"{LOG_TAB} ({state})")
+        index = self.tabs.indexOf(self.log_panel)
+        self.tabs.setTabText(index, LOG_TAB if state == IDLE else f"{LOG_TAB} ({state})")
         if state == RUNNING:
             self._status_timer.start()
         else:
@@ -2311,7 +2292,7 @@ class DecodeLauncherWindow(QWidget):
         if tool.subcommand == HIFI_WINDOW_TOOL:
             self._open_hifi_window()
             return
-        if self.pages.currentWidget() is self._hifi_page and not self.hifi_with_video_check.isChecked():
+        if self.tabs.currentWidget() is self._hifi_page and not self.hifi_with_video_check.isChecked():
             # The tab's decode alone.
             self._give_hifi_panel()
             self._hifi_panel.start_decode(confirm_overwrite=not self.overwrite_check.isChecked())
@@ -2341,7 +2322,7 @@ class DecodeLauncherWindow(QWidget):
         if tool.subcommand == "decode" and "--metadata-out" in command:
             metadata_file = working_directory / command[command.index("--metadata-out") + 1]
         self._progress = DecodeProgress(metadata_file)
-        self.tab_bar.setCurrentIndex(self.pages.indexOf(self.log_panel))
+        self.tabs.setCurrentWidget(self.log_panel)
         try:
             self.log_panel.start(
                 command,

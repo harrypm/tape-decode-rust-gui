@@ -312,7 +312,7 @@ class LogPanel(QWidget):
         buttons.addWidget(self.save_button)
         buttons.addWidget(self.clear_button)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 6, 6, 0)
+        layout.setContentsMargins(6, 6, 6, 6)
         layout.addLayout(buttons)
         layout.addWidget(self.view, 1)
 

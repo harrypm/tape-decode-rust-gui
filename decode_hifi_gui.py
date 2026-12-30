@@ -793,8 +793,17 @@ def _transport_icon(shape: str, color: str) -> QIcon:
     return icon
 
 
+# The window's own ground. A panel shows the ground of the window it is in.
+WINDOW_GROUND_STYLE = """
+    QMainWindow {
+        background-color: #333;
+        color: #eee;
+    }
+"""
+SECTION_TITLE_STYLE = "padding: 1px 0px;"
+
 WINDOW_STYLE = """
-    QMainWindow, QMessageBox, QInputDialog {
+    QMessageBox, QInputDialog {
         background-color: #333;
         color: #eee;
     }
@@ -959,7 +968,7 @@ class CollapsibleSection(QWidget):
         self.arrow.setFixedSize(side, side)
 
         self.title = QLabel(label_text)
-        self.title.setStyleSheet("background-color: #333; padding: 1px 0px;")
+        self.title.setStyleSheet(SECTION_TITLE_STYLE)
         title_font = self.title.font()
         title_font.setItalic(True)
         self.title.setFont(title_font)
@@ -1296,6 +1305,9 @@ class HifiDecodeWindow(QMainWindow):
             self.sections_area.setWidgetResizable(True)
             self.sections_area.setFrameShape(QFrame.Shape.NoFrame)
             self.sections_area.setWidget(holder)
+            # Set after the holder is the area's widget, which fills it by default.
+            holder.setAutoFillBackground(False)
+            self.sections_area.viewport().setAutoFillBackground(False)
             self.main_layout.addWidget(self.sections_area, 1)
         for build in (
             self._build_input_options_section,
@@ -1325,7 +1337,8 @@ class HifiDecodeWindow(QMainWindow):
         self._build_plot_window()
 
         self.setStyleSheet(
-            WINDOW_STYLE.replace("__UP_ARROW__", _spinbox_arrow_path("up")).replace(
+            ("" if embedded else WINDOW_GROUND_STYLE)
+            + WINDOW_STYLE.replace("__UP_ARROW__", _spinbox_arrow_path("up")).replace(
                 "__DOWN_ARROW__", _spinbox_arrow_path("down")
             )
         )

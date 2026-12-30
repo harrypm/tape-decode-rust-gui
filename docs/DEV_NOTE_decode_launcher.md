@@ -243,8 +243,14 @@ HiFi whichever video profile decodes it (a SuperBeta capture is detected as
 tool enables **Decode HiFi**, which sits in the video page of the place
 beside the detect checkbox.
 
-- The form is the first page of `pages`, a `QStackedWidget` under `tab_bar`,
-  and the Log the last. `_refresh_hifi_tab`, called from
+- The pages are the tabs of `tabs`, a `QTabWidget`: its pane is the one
+  frame around a page and joins the tab in front, so the form has no box of
+  its own (a tab bar over a separately framed page reads as tabs that belong
+  to nothing). The tab names are `FORM_TAB` ("Video Decode"), `HIFI_TAB`
+  ("HiFi Decoder") and `LOG_TAB`. The HiFi-Decode panel shows the pane's
+  ground: it leaves out `WINDOW_GROUND_STYLE` and its scroll area does not
+  fill its own.
+- The form is the first tab and the Log the last. `_refresh_hifi_tab`, called from
   `_refresh_tool_state`, puts the HiFi decoder tab between them and takes it
   away; a tab whose decode is running stays until it ends (`transportChanged`
   refreshes the form). The page in view stays in view when its place
@@ -326,8 +332,9 @@ run, held and ended.
   `hifi-decode` leaves of its audio file has not been checked; the HiFi
   decoder tab's decode and the HiFi-Decode window's are stopped by closing
   the decoder's standard input, which finishes the file.
-- The status label lies over the empty right end of the tab bar (both in one
-  cell of a grid) with a fixed width, so its text never moves anything.
+- The status label is the corner widget at the right end of the tab bar
+  (`setCornerWidget`) with a fixed width, so its text never moves anything;
+  its bottom margin puts the text level with the tabs' text.
   `_refresh_status` writes it from the panel's state, `running_time()` and
   `outcome`, and from `decode_log.DecodeProgress`: the decoder's log lines
   (`lineWritten`: every 500 fields, every ten seconds of audio, the totals
