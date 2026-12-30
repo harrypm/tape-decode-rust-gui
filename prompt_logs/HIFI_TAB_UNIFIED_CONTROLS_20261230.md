@@ -120,3 +120,90 @@ its own folder). Time to window not measured again, so as not to open test
 windows over that decode.
 
 Not checked: the built EXE's window by a person; macOS.
+
+## Third prompt: clipped "g", Help menu, the binary (48b4508, 97e8207, 0f22fb8)
+
+"fix log. the "g" is clipped add a rule for clipp text boundrys... add a help
+top drop-down and link to tbc-tools wiki and tape-decode wiki and readme for
+now. also update this working binary to the one with cvbs-decode stuff added
+from upstream too (my repo)"
+
+### The "g"
+
+Measured on the Windows platform plugin (window laid out, not shown on the
+display), Segoe UI 9 pt, 16 px high, 3 px under the line:
+
+| "Log" tab | rectangle of the name | rows of ink | drawn free |
+|---|---|---|---|
+| in front | 20 x 16 at y 6 | 12 (rows 10 to 21) | 12 |
+| behind, before | 20 x 14 at y 8 | 11 (rows 11 to 21) | 12 |
+| behind, now | 20 x 16 at y 7 | 12 (rows 11 to 22) | 12 |
+
+Qt clips a text to the rectangle its style draws it in, and Fusion's
+rectangle for the name of a tab that is not in front is two pixels lower.
+`WholeTextStyle` (a `QProxyStyle` over Fusion) makes it as high as the font.
+Everything else surveyed has its font's height: 51 texts on the form, 46 on
+the HiFi Decoder tab, 12 on the Log tab; the Log's own lines (Courier New
+9 pt, "gjpqy" plain and bold, first and last line of the view) are whole.
+Only the number boxes' inner edit is 15 px for a 16 px font, Qt's own, and
+digits have nothing under the line.
+
+`check_launcher_layout.py` has the check (rectangles of every text, rows of
+ink of every tab name, in front and behind). With the fix switched off on
+the Decode PC it fails with "'Log' behind: 11 of 12 rows": the row was lost
+on Linux too.
+
+This is likely what "text lines boundary's" of the first prompt meant.
+
+Rule added to `AI Notebook/best-practices.md` ("Text boundaries: no clipped
+text") and listed in `AI rules index.md`.
+
+### Help menu
+
+Help, after File and Update: Tape Decode wiki
+(`https://github.com/harrypm/tape-decode-rust-gui/wiki`), tbc-tools wiki
+(`https://github.com/harrypm/tbc-tools/wiki`), README
+(`https://github.com/harrypm/tape-decode-rust-gui#readme`). The tbc-tools
+wiki and the README answer 200; the Tape Decode wiki has no page yet and
+GitHub answers 302 to the repository's front page.
+
+### The binary
+
+Nothing to update was found, so nothing was changed:
+
+- `git fetch --all`: `origin/master` is 8cc76e6, `origin/feat/cvbs-sync`
+  d635883, `origin/feat/tape-sync` e468761. All three, and the local
+  `feat/cvbs-decode` (dbb5c58), are ancestors of `feat/log-tab`.
+- `harrypm/tape-decode-rust` is the same repository under its old name.
+  `namazso/tape-decode-rs` has no commit after 2026-11-07;
+  `oyvindln/vhs-decode` none after 2026-12-08 and none to `cvbsdecode`
+  since the port.
+- The 49 Rust and Cargo files of the working tree equal those the bundled
+  `tape-decode.exe` builds were compiled from (2026-12-29 07:07 to 07:11;
+  last commit to `crates/` is 7424a9f of 2026-12-28).
+- The built EXE lists MPAL_CVBS, NTSC_CVBS, PAL_CVBS and SECAM_CVBS.
+
+Asked the user which binary or which CVBS change is meant.
+
+### Checks and build
+
+`check_launcher_layout.py --capture` 28 of 28 on Windows and on the Decode
+PC; `check_hifi_window.py --capture` 30 of 30 on the Windows display and on
+Linux. Screenshots rendered again (Help in the menu bar).
+
+Build: `L:\tape-decode-exe-build\decode-rust-gui-windows_4.4.1-84-g0f22fb8_x86_64`
+(folder), `.zip` sha256 A3B0F2320B4E91A81F9E54CC17876B33BE5FE0A8D9DBD3A4F5FC0645D8CF3EEA,
+`_setup.exe` sha256 7CCA72598BF7787D086C7FE57FD6374A5C769DA4991553EED49EC9E2E2BE8A3B.
+`SELFTEST OK`, `WINDOWS_ICON_OK`. Window visible after 0.53 to 0.58 s, the
+80 build 0.53 to 0.57 s in the same run: the proxy style costs nothing
+measurable.
+
+Found on the way: `QTabBar.initStyleOption` can be called from outside on
+the Windows venv's PyQt6 but not on the Decode PC's ("no access to protected
+functions"), both 6.11.0; the check fills in the tab's style option itself.
+`decode_launcher.py`, `decode_hifi_gui.py` and `README.md` are stored with
+CRLF in the repository (since before this branch); a blob for them made with
+`git hash-object --path` comes out LF and shows every line changed.
+
+Not checked: the built EXE's tab row by a person; the Help entries opening a
+real browser (the check stands in for it); macOS.
