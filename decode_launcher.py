@@ -69,16 +69,20 @@ try:
         QFileDialog,
         QFileIconProvider,
         QGridLayout,
-            QHBoxLayout,
+        QHBoxLayout,
         QLabel,
         QLineEdit,
         QMenuBar,
         QMessageBox,
+        QProxyStyle,
         QPushButton,
         QSizePolicy,
         QSpinBox,
         QStackedWidget,
+        QStyle,
         QStyleFactory,
+        QStyleOptionTab,
+        QTabBar,
         QTabWidget,
         QVBoxLayout,
         QWidget,
@@ -1109,6 +1113,7 @@ class DecodeLauncherWindow(QWidget):
         releases = QAction("Open releases page", self)
         releases.triggered.connect(lambda: QDesktopServices.openUrl(QUrl(decode_update.RELEASES_PAGE)))
         update_menu.addAction(releases)
+
         return bar
 
     def _open_params_json(self) -> None:
@@ -2336,12 +2341,39 @@ class DecodeLauncherWindow(QWidget):
             QMessageBox.critical(self, "Start failed", str(exc))
 
 
+_HORIZONTAL_TABS = (
+    QTabBar.Shape.RoundedNorth,
+    QTabBar.Shape.RoundedSouth,
+    QTabBar.Shape.TriangularNorth,
+    QTabBar.Shape.TriangularSouth,
+)
+
+
+class WholeTextStyle(QProxyStyle):
+    """A style whose tab names are drawn whole.
+
+    Qt clips a text to the rectangle its style gives it. Fusion gives the
+    name of a tab that is not in front a rectangle two pixels lower than the
+    one of the tab in front, lower than the font where the tab's height is
+    the font's plus the style's margin: the foot of a 'g' is cut. The
+    rectangle is made as high as the font, about its own middle."""
+
+    def subElementRect(self, element, option, widget=None):
+        rect = super().subElementRect(element, option, widget)
+        if (
+            element == QStyle.SubElement.SE_TabBarTabText
+            and isinstance(option, QStyleOptionTab)
+            and option.shape in _HORIZONTAL_TABS
+        ):
+            short = option.fontMetrics.height() - rect.height()
+            if short > 0:
+                rect.adjust(0, -(short // 2), 0, short - short // 2)
+        return rect
+
+
 def _apply_fusion_dark_mode(app: QApplication) -> None:
-    fusion_style = QStyleFactory.create("Fusion")
-    if fusion_style is not None:
-        app.setStyle(fusion_style)
-    else:
-        app.setStyle("Fusion")
+    # Without Fusion the proxy stands on the platform's own style.
+    app.setStyle(WholeTextStyle(QStyleFactory.create("Fusion")))
 
     role = QPalette.ColorRole if hasattr(QPalette, "ColorRole") else QPalette
     group = QPalette.ColorGroup if hasattr(QPalette, "ColorGroup") else QPalette

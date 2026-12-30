@@ -16,6 +16,11 @@ otherwise. With `--capture`, a Video8, Hi8 or Betamax HiFi RF capture named
 for its format, Start decodes its audio in the tab to the file
 `tape-decode hifi-decode` writes.
 
+It checks that every text is drawn whole: no text of any tab in a rectangle
+lower than its font or narrower than itself, and each tab's name with all its
+ink, in front and behind.
+
+
 Last it checks the Log tab and the transport: a started command runs with its
 output there, colour sequences taken out and a returned line replaced; Pause
 holds it and Resume lets it go on; Stop ends it, paused or not; the status
@@ -47,9 +52,26 @@ sys.argv = sys.argv[:1]
 
 import decode_launcher  # noqa: E402
 from PyQt6 import sip  # noqa: E402
-from PyQt6.QtWidgets import QApplication, QWidget  # noqa: E402
+from PyQt6.QtCore import QRect  # noqa: E402
+from PyQt6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPalette  # noqa: E402
+from PyQt6.QtWidgets import (  # noqa: E402
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QLabel,
+    QPushButton,
+    QRadioButton,
+    QStyle,
+    QStyleOptionButton,
+    QStyleOptionComboBox,
+    QStyleOptionTab,
+    QTabBar,
+    QWidget,
+)
 
 app = QApplication(sys.argv)
+# The launcher's own style and colours: what a text is given to be drawn in is the style's.
+decode_launcher._apply_fusion_dark_mode(app)
 window = decode_launcher.DecodeLauncherWindow()
 window.show()
 
@@ -312,6 +334,134 @@ if panel is not None:
     panel._set_defaults()
 print("OK: the HiFi-Decode window opens set as the tab" if window_set_ok else "FAIL: HiFi-Decode window from the tab")
 window.tabs.setCurrentIndex(0)
+
+
+# Every text is drawn whole. Qt clips a text to the rectangle it is drawn in,
+# so none may be lower than its font or narrower than its text.
+def text_rectangles(widget):
+    """(text, the rectangle it is drawn in, whether its width is the text's to fill) of a widget's texts."""
+    style = widget.style()
+    if isinstance(widget, QTabBar):
+        for index in range(widget.count()):
+            # Filled in here: the tab bar is Qt's own, and its initStyleOption
+            # is not to be called from outside it on every PyQt6.
+            option = QStyleOptionTab()
+            option.initFrom(widget)
+            option.rect = widget.tabRect(index)
+            option.text = widget.tabText(index)
+            option.shape = widget.shape()
+            if index == widget.currentIndex():
+                option.state |= QStyle.StateFlag.State_Selected
+            yield widget.tabText(index), style.subElementRect(QStyle.SubElement.SE_TabBarTabText, option, widget), True
+    elif isinstance(widget, QLabel):
+        # The status label shortens its text to its width itself.
+        text = widget.text()
+        if text and not widget.wordWrap() and "<" not in text and "\n" not in text:
+            yield text, widget.contentsRect(), widget is not window.status_label
+    elif isinstance(widget, (QCheckBox, QRadioButton)):
+        option = QStyleOptionButton()
+        widget.initStyleOption(option)
+        element = (
+            QStyle.SubElement.SE_CheckBoxContents
+            if isinstance(widget, QCheckBox)
+            else QStyle.SubElement.SE_RadioButtonContents
+        )
+        yield widget.text(), style.subElementRect(element, option, widget), True
+    elif isinstance(widget, QPushButton):
+        option = QStyleOptionButton()
+        widget.initStyleOption(option)
+        yield widget.text(), style.subElementRect(QStyle.SubElement.SE_PushButtonContents, option, widget), True
+    elif isinstance(widget, QComboBox):
+        option = QStyleOptionComboBox()
+        widget.initStyleOption(option)
+        field = style.subControlRect(
+            QStyle.ComplexControl.CC_ComboBox, option, QStyle.SubControl.SC_ComboBoxEditField, widget
+        )
+        yield widget.currentText(), field, False
+
+
+def short_texts() -> list[str]:
+    short = []
+    for widget in window.findChildren(QWidget):
+        if not widget.isVisibleTo(window) or widget.visibleRegion().isEmpty():
+            continue
+        metrics = widget.fontMetrics()
+        for text, rect, fills in text_rectangles(widget):
+            plain = text.replace("&", "")
+            low = metrics.height() - rect.height()
+            narrow = metrics.horizontalAdvance(plain) - rect.width() if fills else 0
+            if low > 0 or narrow > 0:
+                short.append(f"{type(widget).__name__} {plain!r}: {max(low, 0)} px low, {max(narrow, 0)} px narrow")
+    return short
+
+
+def ink_rows(image: QImage, rect: QRect, ground: int) -> int:
+    """How many rows of rect hold pixels much lighter than the ground."""
+    return sum(
+        any(QColor(image.pixel(x, y)).lightness() > ground + 60 for x in range(rect.left(), rect.right() + 1))
+        for y in range(rect.top(), rect.bottom() + 1)
+    )
+
+
+def free_ink_rows(font, text: str, pen: QColor, ground: QColor) -> int:
+    """The rows of ink of a text drawn with nothing around it."""
+    metrics = QFontMetrics(font)
+    image = QImage(metrics.horizontalAdvance(text) + 20, metrics.height() + 20, QImage.Format.Format_RGB32)
+    image.fill(ground)
+    painter = QPainter(image)
+    painter.setFont(font)
+    painter.setPen(pen)
+    painter.drawText(10, 10 + metrics.ascent(), text)
+    painter.end()
+    return ink_rows(image, image.rect(), ground.lightness())
+
+
+def cut_tab_names() -> list[str]:
+    """Tab names that show fewer rows of ink than drawn free, in front or behind."""
+    bar = window.tabs.tabBar()
+    pen = bar.palette().color(QPalette.ColorRole.WindowText)
+    cut = []
+    kept = window.tabs.currentIndex()
+    for front in range(bar.count()):
+        window.tabs.setCurrentIndex(front)
+        pump(0.3)
+        image = bar.grab().toImage()
+        for index in range(bar.count()):
+            rect = bar.tabRect(index).adjusted(3, 2, -3, -2)
+            ground = QColor(image.pixel(rect.left() + 1, rect.top() + 1))
+            shown = ink_rows(image, rect, ground.lightness())
+            whole = free_ink_rows(bar.font(), bar.tabText(index), pen, ground)
+            if shown < whole:
+                where = "in front" if index == front else "behind"
+                cut.append(f"{bar.tabText(index)!r} {where}: {shown} of {whole} rows")
+    window.tabs.setCurrentIndex(kept)
+    return cut
+
+
+short = []
+for index in range(window.tabs.count()):
+    window.tabs.setCurrentIndex(index)
+    pump(0.3)
+    short += [f"{window.tabs.tabText(index)}: {entry}" for entry in short_texts()]
+if panel is not None:
+    window.tabs.setCurrentWidget(window._hifi_page)
+    closed = [section._collapsed for section in panel._sections]
+    for section in panel._sections:
+        section.set_collapsed(False)
+    pump(0.3)
+    short += [f"HiFi Decoder, every section open: {entry}" for entry in short_texts()]
+    for section, collapsed in zip(panel._sections, closed):
+        section.set_collapsed(collapsed)
+window.tabs.setCurrentIndex(0)
+pump(0.3)
+cut_names = cut_tab_names()
+whole_ok = not short and not cut_names and window.tabs.count() == 3
+print(
+    "OK: every text has the height of its font and its own width, and each tab's name all its ink"
+    if whole_ok
+    else f"FAIL: texts cut: {short + cut_names}"
+)
+
 
 # Start starts the tab's decode with the video decode, or neither. With Decode
 # with the video unticked it starts the tab's decode alone on that tab, and
@@ -785,6 +935,7 @@ window.close()
 sys.exit(
     0
     if moved_total == 0 and command_ok and beta_ok and tool_ok and window_ok
-    and offered and tab_ok and bare_ok and window_set_ok and launch_ok and follows and decode_ok and log_ok
+    and offered and tab_ok and bare_ok and window_set_ok and whole_ok
+    and launch_ok and follows and decode_ok and log_ok
     else 1
 )

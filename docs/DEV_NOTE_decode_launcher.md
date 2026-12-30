@@ -125,6 +125,31 @@ It drives the selections that change labels and choices and fails if any
 widget's position or size changes. It also builds a `hifi-decode` command
 from the form and compares it with the expected arguments.
 
+## Text is drawn whole (no clipping)
+
+Qt clips a text to the rectangle its widget or style draws it in. A rectangle
+lower than the font cuts the feet of g, j, p, q and y; one narrower than the
+text cuts its end.
+
+- Fusion draws the name of a tab that is not in front in a rectangle two
+  pixels lower than that of the tab in front. With Segoe UI 9 pt on Windows
+  (16 px high, 3 px under the line) that is 14 px: the "g" of "Log" lost its
+  last row whenever another tab was in front. `WholeTextStyle`, the
+  `QProxyStyle` the launcher sets over Fusion in `_apply_fusion_dark_mode`,
+  makes `SE_TabBarTabText` as high as the font, about its own middle.
+- No fixed height on a widget that shows text; no fixed width narrower than
+  its longest text. A text that may not fit is shortened with an ellipsis by
+  the widget itself (the status label), never left to be cut.
+- `check_launcher_layout.py` runs under the launcher's own style and fails
+  when a tab name, label, button, checkbox or dropdown of any tab (the HiFi
+  Decoder tab also with every section open) has a rectangle lower than its
+  font or narrower than its text, and when a tab name shows fewer rows of ink
+  than the same text drawn free, in front or behind.
+- The off-screen platform plugin on Windows has no real fonts. Look at
+  pixels there with the `windows` plugin and `WA_DontShowOnScreen`, or on
+  Linux, where the off-screen plugin uses the system's fonts.
+
+
 ## hifi-decode tool
 
 `tape-decode hifi-decode (guided)` is a second guided `ToolSpec`. It shares
