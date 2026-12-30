@@ -670,6 +670,7 @@ fn run_decode(mut cli: DecodeArgs, cvbs_only: bool) -> Result<()> {
         cli.profile.as_deref(),
         profile_system,
         baseband,
+        spec.progressive(),
         rf_source_sample_rate_hz,
     );
     let mut writer = DecodeWriter::new(luma_out, chroma_out, metadata_out, metadata_context)?;
@@ -1127,6 +1128,7 @@ fn compare_video_parameters(expected: &VideoParameters, actual: &VideoParameters
     diff.int(&format!("{p}.activeVideoStart"), expected.active_video_start, actual.active_video_start);
     diff.int(&format!("{p}.activeVideoEnd"), expected.active_video_end, actual.active_video_end);
     // not checked: tapeFormat
+    diff.int(&format!("{p}.scanType"), expected.scan_type, actual.scan_type);
 }
 
 #[rustfmt::skip]

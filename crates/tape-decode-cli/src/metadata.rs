@@ -60,6 +60,36 @@ pub(crate) struct VideoParameters {
     pub(crate) active_video_start: i64,
     pub(crate) active_video_end: i64,
     pub(crate) tape_format: String,
+    /// Written only for progressive fields: a reader takes a sidecar without
+    /// it, as every older one is, for interlaced video.
+    #[serde(default, skip_serializing_if = "ScanType::is_interlaced")]
+    pub(crate) scan_type: ScanType,
+}
+
+/// How the fields make up the picture: `videoParameters.scanType`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ScanType {
+    /// Two fields to a frame, a half line apart.
+    #[default]
+    Interlaced,
+    /// Each field a whole picture (240p, 288p).
+    Progressive,
+}
+
+impl ScanType {
+    fn is_interlaced(&self) -> bool {
+        *self == Self::Interlaced
+    }
+}
+
+impl std::fmt::Display for ScanType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Interlaced => "interlaced",
+            Self::Progressive => "progressive",
+        })
+    }
 }
 
 /// Provenance metadata derived from the selected decode profile name, the
@@ -77,16 +107,18 @@ pub(crate) struct MetadataContext {
     /// Input RF capture sample rate in Hz (from `--frequency`), written to the
     /// sidecar as `videoParameters.rfSourceSampleRate`.
     pub(crate) rf_source_sample_rate_hz: f64,
+    pub(crate) scan_type: ScanType,
 }
 
-/// Recording-speed suffixes that may trail a profile name and are not part of
-/// the format (e.g. `SECAM_VHS_LP` -> system "SECAM", format "VHS").
-const PROFILE_SPEED_SUFFIXES: &[&str] = &["EP", "LP", "VP"];
+/// Suffixes that may trail a profile name and are not part of the format:
+/// recording speeds and the progressive variants (e.g. `SECAM_VHS_LP` ->
+/// system "SECAM", format "VHS"; `NTSC_CVBS_240P` -> "NTSC", "CVBS").
+const PROFILE_VARIANT_SUFFIXES: &[&str] = &["EP", "LP", "VP", "240P", "288P"];
 
-/// Parse a profile name of the form `<SYSTEM>_<FORMAT>[_<SPEED>]` into its
+/// Parse a profile name of the form `<SYSTEM>_<FORMAT>[_<VARIANT>]` into its
 /// `(system, format)` pair. The trailing segment is dropped only when it is a
-/// recording-speed suffix, so `NTSC_BETAMAX_HIFI` keeps `BETAMAX_HIFI` as the
-/// format. A bare name with no `_` yields `(name, "")`.
+/// recording speed or progressive variant, so `NTSC_BETAMAX_HIFI` keeps
+/// `BETAMAX_HIFI` as the format. A bare name with no `_` yields `(name, "")`.
 pub(crate) fn parse_profile_flags(name: &str) -> (&str, &str) {
     let name = name.trim();
     let (system, rest) = match name.split_once('_') {
@@ -94,7 +126,7 @@ pub(crate) fn parse_profile_flags(name: &str) -> (&str, &str) {
         None => (name, ""),
     };
     let format = match rest.rsplit_once('_') {
-        Some((head, last)) if PROFILE_SPEED_SUFFIXES.iter().any(|s| *s == last) => head,
+        Some((head, last)) if PROFILE_VARIANT_SUFFIXES.iter().any(|s| *s == last) => head,
         _ => rest,
     };
     (system, format)
@@ -120,12 +152,14 @@ impl MetadataContext {
     /// its system and format; a `--profile-file` (no name) takes
     /// `profile_system` and the "custom" format. The medium is the tape of an
     /// FM recording or, for a `baseband` profile, the composite video signal
-    /// itself. `rf_source_sample_rate_hz` is
-    /// the input RF capture rate in Hz (e.g. 40 MHz -> 40_000_000.0).
+    /// itself. A `progressive` profile's fields are each a whole picture.
+    /// `rf_source_sample_rate_hz` is the input RF capture rate in Hz (e.g.
+    /// 40 MHz -> 40_000_000.0).
     pub(crate) fn new(
         name: Option<&str>,
         profile_system: &str,
         baseband: bool,
+        progressive: bool,
         rf_source_sample_rate_hz: f64,
     ) -> Self {
         let (system, format) = match name {
@@ -141,6 +175,11 @@ impl MetadataContext {
             git_commit: option_env!("GIT_COMMIT").unwrap_or("UNKNOWN").to_string(),
             git_release: option_env!("GIT_RELEASE").unwrap_or("UNKNOWN").to_string(),
             rf_source_sample_rate_hz,
+            scan_type: if progressive {
+                ScanType::Progressive
+            } else {
+                ScanType::Interlaced
+            },
         }
     }
 }
@@ -180,6 +219,7 @@ pub(crate) fn metadata_to_tbc(
             active_video_start: metadata.active_video_start,
             active_video_end: metadata.active_video_end,
             tape_format: ctx.format.clone(),
+            scan_type: ctx.scan_type,
         },
     }
 }
@@ -218,12 +258,42 @@ mod tests {
         // HIFI / HI are part of the format, not speed suffixes.
         assert_eq!(parse_profile_flags("NTSC_BETAMAX_HIFI"), ("NTSC", "BETAMAX_HIFI"));
         assert_eq!(parse_profile_flags("PAL_UMATIC_HI"), ("PAL", "UMATIC_HI"));
+        // The progressive variants leave the format alone; scanType carries them.
+        assert_eq!(parse_profile_flags("NTSC_CVBS_240P"), ("NTSC", "CVBS"));
+        assert_eq!(parse_profile_flags("SECAM_CVBS_288P"), ("SECAM", "CVBS"));
+    }
+
+    #[test]
+    fn progressive_profile_writes_scan_type() {
+        let dm = dummy_decoder_metadata();
+        let ctx = MetadataContext::new(Some("PAL_CVBS_288P"), "PAL", true, true, 28.0 * 1000_000.0);
+        let tbc = metadata_to_tbc(&dm, 1, &ctx);
+        assert_eq!(tbc.video_parameters.tape_format, "CVBS");
+        assert_eq!(tbc.video_parameters.medium, "CVBS");
+        let value = serde_json::to_value(&tbc).expect("serialize");
+        assert_eq!(value["videoParameters"]["scanType"], "progressive");
+        let back: VideoParameters =
+            serde_json::from_value(value["videoParameters"].clone()).expect("read back");
+        assert_eq!(back.scan_type, ScanType::Progressive);
+    }
+
+    #[test]
+    fn interlaced_sidecar_has_no_scan_type() {
+        // Interlaced sidecars keep their old shape; a reader takes the
+        // missing key for interlaced.
+        let dm = dummy_decoder_metadata();
+        let ctx = MetadataContext::new(Some("PAL_CVBS"), "PAL", true, false, 28.0 * 1000_000.0);
+        let value = serde_json::to_value(metadata_to_tbc(&dm, 1, &ctx)).expect("serialize");
+        assert!(value["videoParameters"].get("scanType").is_none(), "{value}");
+        let back: VideoParameters =
+            serde_json::from_value(value["videoParameters"].clone()).expect("read back");
+        assert_eq!(back.scan_type, ScanType::Interlaced);
     }
 
     #[test]
     fn metadata_to_tbc_writes_context_flags() {
         let dm = dummy_decoder_metadata();
-        let ctx = MetadataContext::new(Some("SECAM_VHS_LP"), "SECAM", false, 40.0 * 1000_000.0);
+        let ctx = MetadataContext::new(Some("SECAM_VHS_LP"), "SECAM", false, false, 40.0 * 1000_000.0);
         let tbc = metadata_to_tbc(&dm, 42, &ctx);
         assert_eq!(tbc.video_parameters.system, "SECAM");
         assert_eq!(tbc.video_parameters.tape_format, "VHS");
@@ -233,7 +303,7 @@ mod tests {
 
     #[test]
     fn metadata_context_custom_profile_file() {
-        let ctx = MetadataContext::new(None, "NTSC", false, 40.0 * 1000_000.0);
+        let ctx = MetadataContext::new(None, "NTSC", false, false, 40.0 * 1000_000.0);
         assert_eq!(ctx.system, "NTSC");
         assert_eq!(ctx.format, "custom");
         assert_eq!(ctx.medium, "TAPE");
@@ -242,7 +312,7 @@ mod tests {
     #[test]
     fn metadata_to_tbc_serializes_camel_case_with_git() {
         let dm = dummy_decoder_metadata();
-        let ctx = MetadataContext::new(Some("405_BETAMAX"), "405", false, 40.0 * 1000_000.0);
+        let ctx = MetadataContext::new(Some("405_BETAMAX"), "405", false, false, 40.0 * 1000_000.0);
         let tbc = metadata_to_tbc(&dm, 1, &ctx);
         let json = serde_json::to_string(&tbc).expect("serialize");
         // camelCase JSON keys carry the profile-derived flags.
@@ -263,7 +333,7 @@ mod tests {
     fn metadata_to_tbc_writes_rf_source_sample_rate_in_hz() {
         let dm = dummy_decoder_metadata();
         // A 40 MHz RF capture is recorded in Hz, matching videoParameters.sampleRate's unit.
-        let ctx = MetadataContext::new(Some("PAL_VHS"), "PAL", false, 40.0 * 1000_000.0);
+        let ctx = MetadataContext::new(Some("PAL_VHS"), "PAL", false, false, 40.0 * 1000_000.0);
         let tbc = metadata_to_tbc(&dm, 1, &ctx);
         assert_eq!(tbc.video_parameters.rf_source_sample_rate, 40_000_000.0);
         let json = serde_json::to_string(&tbc).expect("serialize");

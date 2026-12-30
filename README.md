@@ -774,7 +774,7 @@ tape-decode cvbs-decode \
 
 - Each field is found from its own vertical sync and runs to the next one: 262 or 263 lines on 525-line timing, 312 or 313 on 625-line timing. The vertical sync may be a standard first field's equalizing and broad pulses, broad pulses alone (as the NES sends), or one long pulse.
 - Every field is placed as a first field, so the picture stays on the same output rows from field to field. A vertical sync that starts half a line off the source's lines, as a second field's does, puts line 0 on the earlier of the two lines it falls between, in every field alike.
-- The fields are written first and second in turn from the first one, so the `.tbc` stays the field sequence tbc-tools expect. `--fallback-vsync`, `--relaxed-line0`, `--field-order-confidence` and `--field-order-action` are refused: they steer the interlaced field order.
+- The fields are written first and second in turn from the first one, so the `.tbc` stays the field sequence tbc-tools expect. The sidecar says `"scanType": "progressive"` so that a tool can show and export each field as a picture of its own instead of weaving two into a frame. `--fallback-vsync`, `--relaxed-line0`, `--field-order-confidence` and `--field-order-action` are refused: they steer the interlaced field order.
 - On NTSC the colour burst sets `fieldPhaseID` as on interlaced video when the source's subcarrier is locked to its lines; a console whose lines hold another count of subcarrier cycles (the NES and the Genesis) is timed by its sync, and its `fieldPhaseID` follows its place in the output.
 - Tested on an NES capture and on hacktv-generated signals; not yet on a 288p hardware capture.
 
@@ -870,7 +870,7 @@ vhs-decode parameters tape-decode does not use (reported, not applied): `sys_par
 <details>
 <summary>Metadata: System and Format in the <code>.tbc.json</code></summary>
 
-With `--profile`, the sidecar's `system` and `tapeFormat` come from the profile name (`NTSC_VHS_LP` gives NTSC / VHS). A `--profile-file` profile has no name: `system` comes from its line standard and colour system (`PAL`, `NTSC`, `MPAL` for 525-line PAL, `SECAM`, `405`, `819`) and `tapeFormat` is `custom`. A params file does not change either. `medium` is `TAPE`, or `CVBS` for a composite video capture profile.
+With `--profile`, the sidecar's `system` and `tapeFormat` come from the profile name (`NTSC_VHS_LP` gives NTSC / VHS). A `--profile-file` profile has no name: `system` comes from its line standard and colour system (`PAL`, `NTSC`, `MPAL` for 525-line PAL, `SECAM`, `405`, `819`) and `tapeFormat` is `custom`. A params file does not change either. `medium` is `TAPE`, or `CVBS` for a composite video capture profile. A `240P` or `288P` suffix is not part of the format (`NTSC_CVBS_240P` gives NTSC / CVBS): those profiles add `"scanType": "progressive"`. Interlaced sidecars carry no `scanType`, and a reader takes its absence for interlaced.
 
 </details>
 
