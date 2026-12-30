@@ -84,3 +84,39 @@ the code.
   command replaced by a stand-in; pausing both was checked each alone).
 - Pre-start errors (file not found, value not a number) still show a
   message box and do not switch tabs: nothing is written to the Log then.
+
+## Second prompt: the tabs (f392aa7, 185e6fc)
+
+A screenshot of the 4.4.1-77-gdf3ee0a build with "fix the ui tabs and add this
+to by best pracices GUI doc notes", then "Also \"Video Decode\"".
+
+In the screenshot the tabs stand on a line of their own, with a gap and the
+form's box under it: a bare `QTabBar` over a `QStackedWidget`, and a
+`QGroupBox` around the form.
+
+- The pages are the tabs of a `QTabWidget`; its pane is the one frame around
+  a page and joins the tab in front. The form has no box of its own.
+- Tab names: "Video Decode", "HiFi Decoder", "Log".
+- The status at the top right is the tab widget's corner widget.
+- The HiFi-Decode panel in the tab shows the pane's ground instead of a
+  darker block of its own; the HiFi-Decode window is unchanged.
+- `check_launcher_layout.py` keyed widget shapes by `id()`; the tab bar Qt
+  makes inside a `QTabWidget` gets a new Python object on each look, so the
+  check reported moves that did not happen. Keyed by `sip.unwrapinstance`.
+- Notes added to `AI Notebook/best-practices.md` under "Tabs" and listed in
+  `AI rules index.md`.
+
+Checks: `check_launcher_layout.py --capture` 26 of 26 on Windows and on the
+Decode PC; `check_hifi_window.py --capture` 30 of 30 on the Windows display
+and on Linux; tab row looked at enlarged (Windows platform plugin, window
+not shown on the display). Screenshots in `docs/images` rendered again.
+
+Build: `L:\tape-decode-exe-build\decode-rust-gui-windows_4.4.1-80-g185e6fc_x86_64`
+(folder), `.zip` sha256 03F640807CC800E5EC8653225B91ACF062D39CF89DDA20F857978865A3E28095,
+`_setup.exe` sha256 08B45CA3795DBE667A08F32C82CE7F25D1ABCFC9733B7AA762D3B1EFF5A09B73.
+`SELFTEST OK`, `WINDOWS_ICON_OK`. Built while a launcher of the 77 build was
+running a decode of the user's; that one was left alone (the build writes to
+its own folder). Time to window not measured again, so as not to open test
+windows over that decode.
+
+Not checked: the built EXE's window by a person; macOS.
