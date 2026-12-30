@@ -202,8 +202,18 @@ the form's capture unless it is decoding.
   takes FLAC from the file's first bytes, else the extension's format
   (`decode_detect`), else `u8`.
 - `HifiDecodeWindow(embedded=True)` is the same window as a panel: no input
-  file row, the sections in a scroll area, no fixed size. The launcher's
+  file row, no transport buttons, no preview (so no Preview Mode), the
+  sections in a scroll area whose least height shows the sections it starts
+  with whole, no fixed size, and no notice when a decode ends. The window it
+  is a panel of runs it: `start_decode`, `on_pause_clicked`,
+  `resume_decode`, `on_stop_clicked`, with `busy()` and `paused()` for how it
+  stands, and the signals `decodeStarted` (the command), `logLine` (level
+  and text of each line of the decoder's log), `statusChanged` and
+  `decodeEnded` (whether as asked, and a failure's reason). The launcher's
   HiFi decoder tab is one (below).
+- `set_values` sets the controls to a `HifiSettings`, the format and
+  standard first since they set the controls after them; `get_values` of one
+  window into `set_values` of another copies it.
 - `PlotWindow` draws the shelf filters of `hifi/design.rs` with QPainter
   (`low_shelf_db`, `high_shelf_db`).
 - Folding a section resizes the window (`resize_window`); its width is the
@@ -246,12 +256,33 @@ beside the detect checkbox.
   set on the tab afterwards stays. Nothing is handed over during a decode.
 - `_start_selected_tool` starts the panel's decode (`start_decode`) before
   the video decode on the Log tab, and neither when the panel did not start.
-  A video decode that does not start stops the panel again. The launcher's
-  `closeEvent` ends a running panel decode with its file finished.
+  A video decode that does not start stops the panel again. With **Decode
+  with the video** unticked it starts the panel's decode alone when the HiFi
+  decoder tab is in view, and the video decode alone otherwise. The
+  launcher's `closeEvent` asks while either runs and ends a running panel
+  decode with its file finished.
+- The panel has no buttons: the launcher's Start, Pause and Stop run it.
+  `_transport_state` takes the Log tab's command and the panel's decode
+  together (`RUNNING` while either runs, `PAUSED` while all there is holds),
+  `_pause_or_resume` and `_stop` act on both.
+- The panel's decode is in the Log: `_on_hifi_started` writes its command,
+  `_on_hifi_log_line` each line of its log (warnings and errors coloured) and
+  `_on_hifi_ended` how it ended, through `LogPanel.write_line`, which marks
+  them `[hifi-decode]` and holds a line back until the command has ended the
+  line it is writing, so no line of the video decode is cut in two.
+- A failure brings the Log into view (`_show_log`): `_on_hifi_ended` for the
+  panel's decode, `_on_log_state` for a command that `LogPanel.failed()`
+  (did not start, ended abnormally or with an exit code other than 0).
+- **Open in HiFi-Decode window** (`_open_hifi_window_from_tab`) opens the
+  HiFi-Decode window on the form's capture and sets it as the panel is
+  (`get_values` into `set_values`), unless that window is decoding.
 
-`check_launcher_layout.py` checks the offer, the tab and the launch, and with
+`check_launcher_layout.py` checks the offer, the tab (no buttons of its own,
+nothing cut), the window opened from it, the launch, that a failed decode in
+the tab and a failed command bring the Log into view, and with
 `--capture FILE` (a Video8, Hi8 or Betamax HiFi capture) that Start decodes
-the audio in the tab to the file the CLI writes.
+the audio in the tab to the file the CLI writes and that Start, Pause and
+Stop run the tab's decode alone.
 
 ## Log tab, Start / Pause / Stop and the status
 
@@ -270,8 +301,9 @@ run, held and ended.
   raises there and Start reports it; the signals are connected before the
   start, since a short command can end inside that wait.
 - One command runs at a time: `_refresh_transport` enables Start only while
-  none does (and for the HiFi-Decode window tool, which opens a window
-  whatever runs), and Pause and Stop only while one does. `closeEvent` asks
+  neither a command nor the HiFi decoder tab's decode runs (and for the
+  HiFi-Decode window tool, which opens a window whatever runs), and Pause
+  and Stop only while one of them does. `closeEvent` asks
   before it ends a running one: the command is a child and goes with the
   launcher. `LogPanel.state()` is `IDLE`, `RUNNING` or `PAUSED`;
   `stateChanged` renames the tab **Log (running)** / **Log (paused)** and
@@ -292,8 +324,8 @@ run, held and ended.
   with metadata that matches (checked: 169 fields in each of the three
   files of a Video8 decode stopped part of the way). What a stopped
   `hifi-decode` leaves of its audio file has not been checked; the HiFi
-  decoder tab and the HiFi-Decode window stop their own decode by closing
-  its standard input, which finishes the file.
+  decoder tab's decode and the HiFi-Decode window's are stopped by closing
+  the decoder's standard input, which finishes the file.
 - The status label lies over the empty right end of the tab bar (both in one
   cell of a grid) with a fixed width, so its text never moves anything.
   `_refresh_status` writes it from the panel's state, `running_time()` and

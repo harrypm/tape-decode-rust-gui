@@ -1198,12 +1198,22 @@ class PlotWindow(QWidget):
 class HifiDecodeWindow(QMainWindow):
     """The HiFi-Decode window. `level` gives the build of tape-decode to run.
 
-    `embedded` makes it a panel of another window, which names the capture:
-    it has no input file row, takes the size it is given and scrolls its
-    sections between the output file and the transport buttons."""
+    `embedded` makes it a panel of another window, which names the capture
+    and has the buttons that start, pause and stop the decode: the panel has
+    no input file row, no transport buttons and no preview, takes the size it
+    is given, scrolls its sections between the output file and the status
+    line, and reports how a decode ended instead of showing a notice."""
 
-    # The transport state the buttons now show.
+    # The transport state: what the buttons show.
     transportChanged = pyqtSignal(int)
+    # The command of a decode that started.
+    decodeStarted = pyqtSignal(list)
+    # A line of the decoder's log: its level ("" when it states none) and text.
+    logLine = pyqtSignal(str, str)
+    # The status line changed.
+    statusChanged = pyqtSignal(str)
+    # A decode ended: whether as asked (finished or stopped), and the failure's reason.
+    decodeEnded = pyqtSignal(bool, str)
 
     def __init__(
         self,
@@ -1298,11 +1308,14 @@ class HifiDecodeWindow(QMainWindow):
                 self._sections.append(section)
                 sections_layout.addWidget(section)
                 section.toggled.connect(lambda: self.resize_window("v"))
+        # The buttons by the state they stand for, with their lit colour and mark.
+        self._transport_buttons: dict = {}
         if embedded:
             sections_layout.addStretch(1)
-        # The transport row stands clear of the section above it.
-        self.main_layout.addSpacing(TRANSPORT_GAP)
-        self.main_layout.addLayout(self._build_transport_controls())
+        else:
+            # The transport row stands clear of the section above it.
+            self.main_layout.addSpacing(TRANSPORT_GAP)
+            self.main_layout.addLayout(self._build_transport_controls())
         self.main_layout.addSpacing(2)
         self.status_label = QLabel("")
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -1331,10 +1344,13 @@ class HifiDecodeWindow(QMainWindow):
         self.resize_window()
         for section in self._sections:
             section.set_collapsed(section.default_collapsed)
+        if embedded:
+            # The sections as they start are shown whole; opening more scrolls.
+            self.sections_area.setMinimumHeight(self.sections_area.widget().sizeHint().height())
         if input_file:
             self.set_input_file(input_file)
         self._set_status(
-            "Play decodes the capture, Preview plays it while it decodes."
+            "Start decodes the capture's audio to the output file."
             if embedded
             else "Select a capture, then Play to decode it or Preview to listen while it decodes."
         )
@@ -1427,6 +1443,12 @@ class HifiDecodeWindow(QMainWindow):
         self.play_button.clicked.connect(self.on_play_clicked)
         self.pause_button.clicked.connect(self.on_pause_clicked)
         self.stop_button.clicked.connect(self.on_stop_clicked)
+        self._transport_buttons = {
+            PREVIEW_STATE: (self.preview_button, "#0f0", ""),
+            PLAY_STATE: (self.play_button, "#0f0", "play"),
+            PAUSE_STATE: (self.pause_button, "#eee", "pause"),
+            STOP_STATE: (self.stop_button, "#eee", "stop"),
+        }
         return layout
 
     def _build_input_options_section(self) -> list[CollapsibleSection]:
@@ -1571,7 +1593,8 @@ class HifiDecodeWindow(QMainWindow):
         section = CollapsibleSection("Noise Reduction Options", default_collapsed=True)
         layout = QHBoxLayout()
         self.spectral_nr_amount_dial_control = DialControl("Spectral NR", 100, 0, 1)
-        self.spectral_nr_amount_dial_control.setToolTip('Uses "0" in Preview Mode')
+        if not self._embedded:
+            self.spectral_nr_amount_dial_control.setToolTip('Uses "0" in Preview Mode')
 
         checkboxes = QVBoxLayout()
         self.head_switching_interpolation_checkbox = QCheckBox("Head Switching Interpolation")
@@ -1610,6 +1633,10 @@ class HifiDecodeWindow(QMainWindow):
         row, _label = _labelled_row("Output Sample Rate (Hz)", self.sample_rate_combo)
         section.inner_layout.addLayout(row)
 
+        # A panel has no preview.
+        self.preview_mode_combo: Optional[QComboBox] = None
+        if self._embedded:
+            return [section]
         self.preview_mode_combo = QComboBox(self)
         self.preview_mode_combo.addItems(PREVIEW_MODES)
         self.preview_mode_combo.setToolTip(
@@ -1727,8 +1754,55 @@ class HifiDecodeWindow(QMainWindow):
             normalize=self.normalize_checkbox.isChecked(),
             audio_mode=AUDIO_MODES[self.audio_mode_combo.currentIndex()][1],
             audio_rate=int(self.sample_rate_combo.currentText()),
-            preview_mode=self.preview_mode_combo.currentIndex(),
+            preview_mode=(
+                PREVIEW_WITH_DECODE if self.preview_mode_combo is None else self.preview_mode_combo.currentIndex()
+            ),
         )
+
+    def set_values(self, settings: HifiSettings) -> None:
+        """Set the controls to `settings`: the format and standard first, as
+        they set the controls after them to their own values."""
+        self.file_input_textbox.setText(settings.input_file)
+        self._last_input_path = settings.input_file
+        self._input_formats.clear()
+        self.file_output_textbox.setText(settings.output_file)
+        self.output_chosen = True
+        self.set_input_sample_rate_mhz(settings.input_rate_mhz)
+        self.threads_spinbox.setValue(settings.threads)
+        self.format_combo.setCurrentText(settings.format)
+        self.standard_combo.setCurrentText(settings.standard)
+        self.automatic_fine_tuning_checkbox.setChecked(settings.automatic_fine_tuning)
+        self.bias_guess_checkbox.setChecked(settings.bias_guess)
+        self.afe_left_carrier_spinbox.setValue(settings.left_carrier_hz)
+        self.afe_left_carrier_deviation_spinbox.setValue(settings.left_deviation_hz)
+        self.afe_right_carrier_spinbox.setValue(settings.right_carrier_hz)
+        self.afe_right_carrier_deviation_spinbox.setValue(settings.right_deviation_hz)
+        self.enable_expander_checkbox.setChecked(settings.enable_expander)
+        self.expander_env_detection_combo.setCurrentIndex(
+            [value for _label, value in ENVELOPE_DETECTIONS].index(settings.expander_detection)
+        )
+        for control, value in (
+            (self.expander_gain_dial_control, settings.expander_gain),
+            (self.expander_ratio_dial_control, settings.expander_ratio),
+            (self.expander_attack_tau_dial_control, settings.expander_attack_tau),
+            (self.expander_hold_tau_dial_control, settings.expander_hold_tau),
+            (self.expander_release_tau_dial_control, settings.expander_release_tau),
+            (self.expander_weighting_low_tau_dial_control, settings.expander_weighting_low_tau),
+            (self.expander_weighting_high_tau_dial_control, settings.expander_weighting_high_tau),
+            (self.deemphasis_low_tau_dial_control, settings.deemphasis_low_tau),
+            (self.deemphasis_high_tau_dial_control, settings.deemphasis_high_tau),
+            (self.nr_deemphasis_low_tau_dial_control, settings.nr_deemphasis_low_tau),
+            (self.nr_deemphasis_high_tau_dial_control, settings.nr_deemphasis_high_tau),
+            (self.spectral_nr_amount_dial_control, settings.spectral_nr),
+            (self.volume_dial_control, settings.gain),
+        ):
+            control.setValue(value)
+        self.enable_deemphasis_checkbox.setChecked(settings.enable_deemphasis)
+        self.head_switching_interpolation_checkbox.setChecked(settings.head_switch_interpolation)
+        self.doc_combo.setCurrentIndex([value for _label, value in DROPOUT_MODES].index(settings.dropout))
+        self.normalize_checkbox.setChecked(settings.normalize)
+        self.audio_mode_combo.setCurrentIndex([value for _label, value in AUDIO_MODES].index(settings.audio_mode))
+        self.sample_rate_combo.setCurrentText(str(settings.audio_rate))
 
     def _input_format(self, path: str) -> str:
         """The capture's sample format, looked up once for a path."""
@@ -1779,7 +1853,8 @@ class HifiDecodeWindow(QMainWindow):
         else:
             carrier_tip = "" if carriers_known else "tape-decode was not found, so the profile's carrier is not known."
             self.automatic_fine_tuning_checkbox.setToolTip(
-                "Centre each half second's carrier filters on the carriers measured in it. Not used in Preview Mode."
+                "Centre each half second's carrier filters on the carriers measured in it."
+                + ("" if self._embedded else " Not used in Preview Mode.")
             )
             self.bias_guess_checkbox.setToolTip(
                 "Measure the carrier frequencies over the capture's first ten seconds and decode around them."
@@ -1809,7 +1884,9 @@ class HifiDecodeWindow(QMainWindow):
             self.sample_rate_combo.setCurrentText(str(BETAMAX_AUDIO_RATE))
             self.sample_rate_combo.setToolTip(f"{FORMAT_BETAMAX} HiFi decodes at {BETAMAX_AUDIO_RATE} Hz only.")
         else:
-            self.sample_rate_combo.setToolTip(f'Uses "{PREVIEW_AUDIO_RATE}" in Preview Mode')
+            self.sample_rate_combo.setToolTip(
+                "" if self._embedded else f'Uses "{PREVIEW_AUDIO_RATE}" in Preview Mode'
+            )
         self.sample_rate_combo.setEnabled(not per_head)
 
     def _on_standard_change(self) -> None:
@@ -1941,28 +2018,24 @@ class HifiDecodeWindow(QMainWindow):
     # ----------------------------------------------------------- transport
 
     def _show_transport(self, state: int) -> None:
-        """Light the button of `state`."""
+        """Take `state`, and light its button."""
         self._transport_state = state
-        lit = {
-            PREVIEW_STATE: (self.preview_button, "#0f0"),
-            PLAY_STATE: (self.play_button, "#0f0"),
-            PAUSE_STATE: (self.pause_button, "#eee"),
-            STOP_STATE: (self.stop_button, "#eee"),
-        }[state]
-        marks = {self.play_button: "play", self.pause_button: "pause", self.stop_button: "stop"}
-        for button in (self.preview_button, self.play_button, self.pause_button, self.stop_button):
-            on = button is lit[0]
+        for of_state, (button, colour, mark) in self._transport_buttons.items():
+            on = of_state == state
             if on:
-                button.setStyleSheet(f"QPushButton {{ background-color: {lit[1]}; color: #000; }}")
+                button.setStyleSheet(f"QPushButton {{ background-color: {colour}; color: #000; }}")
             else:
                 button.setStyleSheet("QPushButton { background-color: #555; color: #eee; }")
-            if button in marks:
-                button.setIcon(_transport_icon(marks[button], "#000000" if on else "#eeeeee"))
+            if mark:
+                button.setIcon(_transport_icon(mark, "#000000" if on else "#eeeeee"))
         self.transportChanged.emit(state)
 
     def busy(self) -> bool:
         """Whether a decode is running, held or being ended."""
         return self._process is not None
+
+    def paused(self) -> bool:
+        return self._process is not None and self._paused
 
     def start_decode(self, confirm_overwrite: bool = True) -> bool:
         """Decode to the output file as Play does. False when nothing started."""
@@ -1974,6 +2047,7 @@ class HifiDecodeWindow(QMainWindow):
     def _set_status(self, text: str) -> None:
         self.status_label.setText(text)
         self.status_label.setToolTip(text)
+        self.statusChanged.emit(text)
 
     def generic_message_box(
         self,
@@ -2053,12 +2127,16 @@ class HifiDecodeWindow(QMainWindow):
         if self._output is not None:
             self._output.set_paused(False)
 
+    def resume_decode(self) -> None:
+        """Let a paused decode go on."""
+        if self._process is not None and self._paused and not self._stop_requested:
+            self._resume()
+            self._show_transport(PREVIEW_STATE if self._run_preview else PLAY_STATE)
+            self._update_status(force=True)
+
     def _start_or_resume(self, preview: bool) -> None:
         if self._process is not None:
-            if self._paused and not self._stop_requested:
-                self._resume()
-                self._show_transport(PREVIEW_STATE if self._run_preview else PLAY_STATE)
-                self._update_status(force=True)
+            self.resume_decode()
             return
         self._start(preview)
 
@@ -2149,6 +2227,7 @@ class HifiDecodeWindow(QMainWindow):
         samples = input_sample_count(settings.input_file, settings.input_format)
         self._total_seconds = samples / (settings.input_rate_mhz * 1e6) if samples else None
 
+        self.decodeStarted.emit(command)
         self._show_transport(PREVIEW_STATE if preview else PLAY_STATE)
         self._update_status(force=True)
         self._timer.start()
@@ -2286,6 +2365,7 @@ class HifiDecodeWindow(QMainWindow):
                 break
             if message:
                 self._log_lines.append((level, message))
+                self.logLine.emit(level, message)
                 if "normalizing" in message:
                     self._phase = "Normalizing…"
 
@@ -2303,6 +2383,7 @@ class HifiDecodeWindow(QMainWindow):
                     self._take_audio(chunk)
                 except ValueError as error:
                     self._log_lines.append(("ERROR", str(error)))
+                    self.logLine.emit("ERROR", str(error))
                     process.kill()
             if self._run_fast:
                 self._follow_decoder()
@@ -2397,7 +2478,7 @@ class HifiDecodeWindow(QMainWindow):
             elif heard and self._run_held:
                 text = f"Finished: {clock_text(position)} of audio previewed."
             self._set_status(text)
-            if not was_preview:
+            if not was_preview and not self._embedded:
                 message = f"Decode of {os.path.basename(self._run_input)} finished."
                 if warnings:
                     message += "\n\n" + "\n\n".join(warnings)
@@ -2406,7 +2487,11 @@ class HifiDecodeWindow(QMainWindow):
             errors = [message for level, message in self._log_lines if level in ("", "ERROR")]
             reason = "\n".join(errors[-6:]) or f"tape-decode ended with exit code {code}."
             self._set_status("The decode failed.")
-            self.generic_message_box("Decode Failed", reason, QMessageBox.Icon.Critical, details=log)
+            if not self._embedded:
+                self.generic_message_box("Decode Failed", reason, QMessageBox.Icon.Critical, details=log)
+            self.decodeEnded.emit(False, f"tape-decode ended with exit code {code}")
+            return
+        self.decodeEnded.emit(True, "")
 
     def shutdown(self) -> None:
         """End a decode in progress with its file finished."""

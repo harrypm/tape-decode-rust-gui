@@ -268,7 +268,51 @@ tab_ok = (
 )
 print("OK: HiFi decoder tab on the form's capture" if tab_ok else "FAIL: HiFi decoder tab")
 
-# Start starts the tab's decode with the video decode, or neither.
+# The tab has no buttons of its own to run its decode and no preview, and
+# shows the sections it starts with whole.
+window.tab_bar.setCurrentIndex(1)
+pump(0.3)
+cut = panel.sections_area.verticalScrollBar().maximum() if panel is not None else -1
+bare_ok = (
+    panel is not None
+    and not any(hasattr(panel, name) for name in ("preview_button", "play_button", "pause_button", "stop_button"))
+    and panel.preview_mode_combo is None
+    and [button.text() for button in panel.findChildren(decode_launcher.QPushButton) if button.isVisible()]
+    == ["Browse"]
+    and cut == 0
+)
+print("OK: the tab has no transport of its own and nothing cut" if bare_ok else f"FAIL: the tab's own controls ({cut} px cut)")
+
+# Open in HiFi-Decode window: the window opens set as the tab is.
+import dataclasses  # noqa: E402
+
+window_set_ok = False
+if panel is not None:
+    panel.threads_spinbox.setValue(3)
+    panel.normalize_checkbox.setChecked(True)
+    panel.volume_dial_control.setValue(1.5)
+    panel.spectral_nr_amount_dial_control.setValue(0.25)
+    panel.expander_gain_dial_control.setValue(31.0)
+    panel.audio_mode_combo.setCurrentIndex(1)
+    window.hifi_window_button.click()
+    pump(0.3)
+    popped = window._hifi_window
+    window_set_ok = (
+        popped is not None
+        and popped.isVisible()
+        and hasattr(popped, "preview_button")
+        and dataclasses.replace(popped.get_values(), preview_mode=0)
+        == dataclasses.replace(panel.get_values(), preview_mode=0)
+    )
+    popped.close()
+    panel.normalize_checkbox.setChecked(False)
+    panel._set_defaults()
+print("OK: the HiFi-Decode window opens set as the tab" if window_set_ok else "FAIL: HiFi-Decode window from the tab")
+window.tab_bar.setCurrentIndex(0)
+
+# Start starts the tab's decode with the video decode, or neither. With Decode
+# with the video unticked it starts the tab's decode alone on that tab, and
+# the video decode alone elsewhere.
 launched: list = []
 started: list = []
 start_command = window.log_panel.start
@@ -285,11 +329,18 @@ window._start_selected_tool()
 neither = (len(launched), started) == (1, [True, False]) and window.pages.currentIndex() == 1
 window.hifi_with_video_check.setChecked(False)
 window._start_selected_tool()
-alone = (len(launched), started) == (2, [True, False]) and "HiFi decoder tab" not in window._preview_command(
+audio_alone = (len(launched), started) == (1, [True, False, False]) and window.pages.currentIndex() == 1
+window.tab_bar.setCurrentIndex(0)
+window._start_selected_tool()
+alone = (len(launched), started) == (2, [True, False, False]) and "HiFi decoder tab" not in window._preview_command(
     window._selected_tool()
 )
-launch_ok = together and neither and alone
-print("OK: Start starts the HiFi decode with the video" if launch_ok else f"FAIL: start with HiFi ({together} {neither} {alone})")
+launch_ok = together and neither and audio_alone and alone
+print(
+    "OK: Start starts the HiFi decode with the video, or either alone"
+    if launch_ok
+    else f"FAIL: start with HiFi ({together} {neither} {audio_alone} {alone})"
+)
 window.hifi_with_video_check.setChecked(True)
 window.overwrite_check.setChecked(False)
 if panel is not None:
@@ -342,12 +393,13 @@ if args.capture is not None and panel is not None:
         window.output_edit.setText(str(Path(folder, "tab")))
         pump(2.0)
         launched.clear()
-        window._start_selected_tool()
-        end = time.monotonic() + 600.0
         notices: list = []
         panel.generic_message_box = lambda title, message, *rest, **more: notices.append(title)
+        window._start_selected_tool()
+        end = time.monotonic() + 600.0
         while panel.busy() and time.monotonic() < end:
             pump(0.1)
+        said = window.log_panel.text()
         chosen = panel.get_values()
         profile = decode_hifi_gui.FORMATS[chosen.format].profiles[chosen.standard]
         reference = Path(folder, "reference.flac")
@@ -363,15 +415,70 @@ if args.capture is not None and panel is not None:
         written = Path(folder, "tab_audio.flac")
         decode_ok = (
             len(launched) == 1
-            and notices == ["Decode Finished"]
+            and not notices
+            and "[hifi-decode] $ " in said
+            and " hifi-decode " in said
+            and "[hifi-decode] Finished: " in said
+            and window.status_label.text().startswith("HiFi: Finished: ")
             and written.is_file()
             and written.read_bytes() == reference.read_bytes()
         )
         print(
             f"OK: Start decodes the capture's audio in the tab ({profile}, {written.stat().st_size} bytes)"
             if decode_ok
-            else f"FAIL: decode in the tab ({profile}, {notices}, {panel.status_label.text()})"
+            else f"FAIL: decode in the tab ({profile}, {notices}, {panel.status_label.text()}, {said[-300:]!r})"
         )
+
+        # Start, Pause and Stop under the tabs run the tab's decode alone.
+        def buttons() -> tuple:
+            return (
+                window.start_button.isEnabled(),
+                window.pause_button.isEnabled(),
+                window.stop_button.isEnabled(),
+                window.pause_button.text(),
+            )
+
+        window.hifi_with_video_check.setChecked(False)
+        window.overwrite_check.setChecked(True)
+        window.tab_bar.setCurrentIndex(window.pages.indexOf(window._hifi_page))
+        panel.threads_spinbox.setValue(1)
+        launched.clear()
+        window.start_button.click()
+        pump(1.5)
+        steps = [
+            panel.busy() and not launched and buttons() == (False, True, True, "Pause")
+            and window.status_label.text().startswith("HiFi: Decoding ")
+        ]
+        window.pause_button.click()
+        pump(1.0)
+        steps.append(
+            panel.paused() and buttons() == (False, True, True, "Resume")
+            and window.status_label.text().startswith("HiFi: Paused at ")
+        )
+        window.pause_button.click()
+        pump(1.0)
+        steps.append(panel.busy() and not panel.paused() and buttons() == (False, True, True, "Pause"))
+        window.stop_button.click()
+        end = time.monotonic() + 60.0
+        while panel.busy() and time.monotonic() < end:
+            pump(0.1)
+        steps.append(
+            not panel.busy()
+            and buttons() == (True, False, False, "Pause")
+            and window.status_label.text().startswith("HiFi: Stopped at ")
+            and "[hifi-decode] Stopped at " in window.log_panel.text()
+            and window.pages.currentWidget() is window._hifi_page
+            and not notices
+        )
+        decode_ok = decode_ok and all(steps)
+        print(
+            "OK: Start, Pause and Stop run the tab's decode"
+            if all(steps)
+            else f"FAIL: the tab's decode from the buttons ({steps}, {buttons()}, {window.status_label.text()!r})"
+        )
+        window.hifi_with_video_check.setChecked(True)
+        window.overwrite_check.setChecked(False)
+        window.tab_bar.setCurrentIndex(0)
 window.log_panel.start = start_command
 
 # The Log tab. Colour sequences come out of the text, whole or cut in two.
@@ -462,10 +569,45 @@ def transport() -> tuple:
 
 
 at_rest = (True, False, False, "Pause", "Log")
-idle_ok = transport() == at_rest and window.status_label.text() == "Ready"
+idle_ok = transport() == at_rest and (window.status_label.text() == "Ready" or args.capture is not None)
 print("OK: nothing running: Start alone is enabled" if idle_ok else f"FAIL: transport at rest ({transport()}, {window.status_label.text()!r})")
 
+# A HiFi decode that fails in the tab says so in the Log and brings it into view.
+with tempfile.TemporaryDirectory(prefix="launcher_check_") as folder:
+    broken = Path(folder, "PAL_Video8_broken_40msps.flac")
+    broken.write_bytes(b"fLaC" + bytes(4096))
+    pick_tool("decode")
+    window.input_edit.setText(str(broken))
+    pump(2.0)
+    panel = window._hifi_panel
+    tab_notices: list = []
+    panel.generic_message_box = lambda title, message, *rest, **more: tab_notices.append((title, message))
+    window.hifi_with_video_check.setChecked(False)
+    window.tab_bar.setCurrentIndex(window.pages.indexOf(window._hifi_page))
+    window.start_button.click()
+    end = time.monotonic() + 60.0
+    while panel.busy() and time.monotonic() < end:
+        pump(0.1)
+    hifi_failed_ok = (
+        not tab_notices
+        and not boxes
+        and window.pages.currentWidget() is log
+        and "[hifi-decode] $ " in log.text()
+        and "[hifi-decode] The decode failed. tape-decode ended with exit code " in log.text()
+        and window.status_label.text() == "HiFi: The decode failed."
+        and transport() == at_rest
+    )
+    print(
+        "OK: a failed HiFi decode is in the Log, brought into view"
+        if hifi_failed_ok
+        else f"FAIL: failed HiFi decode ({tab_notices}, {boxes}, {window.status_label.text()!r}, {log.text()[-400:]!r})"
+    )
+    window.hifi_with_video_check.setChecked(True)
+    window.input_edit.setText("/x/VHS_NTSC_SP_Tape_03_40msps.flac")
+    pump(2.0)
+
 # Start runs the selected tool with its output on the Log tab.
+log.clear_button.click()
 pick_tool("list-profiles")
 window.extra_args_edit.setText("")
 pump(0.3)
@@ -492,13 +634,23 @@ print(
     else f"FAIL: list-profiles on the Log tab ({boxes}, {transport()}, {window.status_label.text()!r}, {listed[-300:]!r})"
 )
 
-# A command that fails says so; the text of the run before it stays.
+# A command that ends well leaves the tab in view where it is.
+window.start_button.click()
+window.tab_bar.setCurrentIndex(0)
+wait_for_log(60.0)
+run_ok = run_ok and window.pages.currentIndex() == 0
+print("OK: a command that ends well leaves the tab in view" if window.pages.currentIndex() == 0 else "FAIL: the Log tab was brought into view")
+
+# A command that fails says so and brings the Log into view; the text of the
+# run before it stays.
 window.extra_args_edit.setText("--no-such-option")
 pump(0.3)
 window.start_button.click()
+window.tab_bar.setCurrentIndex(0)
 wait_for_log(60.0)
 failed_ok = (
     not boxes
+    and window.pages.currentWidget() is log
     and "\nPAL_VHS\n" in log.text()
     and "--no-such-option" in log.text()
     and "process finished with exit code 2 after" in log.text()
@@ -592,7 +744,7 @@ print("OK: Pause holds the command" if paused_ok else f"FAIL: Pause ({boxes}, {h
 # Closing asks before it ends the command, and No leaves it be.
 window.close()
 pump(0.2)
-asked_ok = boxes == [("question", "Command still running")] and window.isVisible() and log.busy()
+asked_ok = boxes == [("question", "Still running")] and window.isVisible() and log.busy()
 print("OK: closing asks before it ends the command" if asked_ok else f"FAIL: closing with a command running ({boxes})")
 
 # Resume lets it go on.
@@ -622,7 +774,7 @@ stopped_ok = (
 )
 print("OK: Stop ends a paused command" if stopped_ok else f"FAIL: Stop ({transport()}, {window.status_label.text()!r}, {log.text()[-200:]!r})")
 log_ok = (
-    ansi_ok and progress_ok and idle_ok and run_ok and failed_ok and missing_ok
+    ansi_ok and progress_ok and idle_ok and hifi_failed_ok and run_ok and failed_ok and missing_ok
     and running_ok and paused_ok and asked_ok and resumed_ok and stopped_ok
 )
 
@@ -630,6 +782,6 @@ window.close()
 sys.exit(
     0
     if moved_total == 0 and command_ok and beta_ok and tool_ok and window_ok
-    and offered and tab_ok and launch_ok and follows and decode_ok and log_ok
+    and offered and tab_ok and bare_ok and window_set_ok and launch_ok and follows and decode_ok and log_ok
     else 1
 )

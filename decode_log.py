@@ -38,6 +38,7 @@ class Style(NamedTuple):
 PLAIN = Style()
 NOTICE = Style(color="#61afef", bold=True)
 FAILURE = Style(color="#ff6b6b", bold=True)
+WARNING = Style(color="#e5c07b")
 
 # The eight terminal colours and their bright forms, for the dark theme.
 ANSI_COLORS = (
@@ -281,6 +282,8 @@ class LogPanel(QWidget):
         self._line_returned = False
         # The line being written, for `lineWritten`.
         self._line = ""
+        # Lines of another program held until that line ends.
+        self._waiting: list[tuple[str, str, Style]] = []
         self._stopping = False
         self._started_at = 0.0
         self._ended_at: Optional[float] = None
@@ -324,6 +327,11 @@ class LogPanel(QWidget):
 
     def busy(self) -> bool:
         return self._process is not None
+
+    def failed(self) -> bool:
+        """Whether the last command did not start, ended abnormally or ended
+        with an exit code other than 0."""
+        return self.outcome not in ("", "stopped", "finished with exit code 0")
 
     def running_time(self) -> float:
         """Seconds the command has run, or ran: the time it was paused is not
@@ -406,7 +414,7 @@ class LogPanel(QWidget):
             return
         _hold_process(self._process.processId(), True)
         self._paused_at = time.monotonic()
-        self._note("paused", NOTICE)
+        self.note("paused", NOTICE)
         self.stateChanged.emit()
 
     def resume(self) -> None:
@@ -416,7 +424,7 @@ class LogPanel(QWidget):
         _hold_process(self._process.processId(), False)
         self._paused_for += time.monotonic() - self._paused_at
         self._paused_at = None
-        self._note("resumed", NOTICE)
+        self.note("resumed", NOTICE)
         self.stateChanged.emit()
 
     def stop(self) -> None:
@@ -448,6 +456,8 @@ class LogPanel(QWidget):
             for line in whole:
                 # What the line reads once its returns have replaced it.
                 self.lineWritten.emit(line.rstrip("\r").rsplit("\r", 1)[-1])
+        if not self._line:
+            self._write_waiting()
 
     def _on_finished(self, exit_code: int, exit_status: QProcess.ExitStatus) -> None:
         self._read()
@@ -455,6 +465,7 @@ class LogPanel(QWidget):
         if self._line:
             self.lineWritten.emit(self._line)
             self._line = ""
+        self._write_waiting()
         process = self._process
         self._process = None
         process.deleteLater()
@@ -471,14 +482,28 @@ class LogPanel(QWidget):
         else:
             self.outcome = f"finished with exit code {exit_code}"
             style = NOTICE if exit_code == 0 else FAILURE
-        self._note(f"process {self.outcome} after {duration_text(self.running_time())}", style)
+        self.note(f"process {self.outcome} after {duration_text(self.running_time())}", style)
         self.stateChanged.emit()
 
-    def _note(self, text: str, style: Style) -> None:
-        """A line of the launcher's own, started on a line of its own."""
+    def note(self, text: str, style: Style = NOTICE, source: str = "decode-launcher") -> None:
+        """A line that is not the command's output, on a line of its own and
+        marked with where it is from."""
         if self.view.document().lastBlock().length() > 1:
             self._write("\n", PLAIN)
-        self._write(f"[decode-launcher] {text}\n", style)
+        self._write(f"[{source}] {text}\n", style)
+
+    def write_line(self, source: str, text: str, style: Style = PLAIN) -> None:
+        """A line of another program's output, marked with that program. It
+        waits for the end of a line the command is in the middle of."""
+        if self._line:
+            self._waiting.append((source, text, style))
+        else:
+            self.note(text, style, source)
+
+    def _write_waiting(self) -> None:
+        waiting, self._waiting = self._waiting, []
+        for source, text, style in waiting:
+            self.note(text, style, source)
 
     def _format(self, style: Style) -> QTextCharFormat:
         made = self._formats.get(style)

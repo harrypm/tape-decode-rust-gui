@@ -14,7 +14,19 @@ from typing import Optional
 
 import decode_detect
 import decode_update
-from decode_log import IDLE, PAUSED, RUNNING, DecodeProgress, LogPanel, clock_text, duration_text
+from decode_log import (
+    FAILURE,
+    IDLE,
+    NOTICE,
+    PAUSED,
+    PLAIN,
+    RUNNING,
+    WARNING,
+    DecodeProgress,
+    LogPanel,
+    clock_text,
+    duration_text,
+)
 from decode_version import VERSION
 from decode_runtime import (
     MICROARCH_AUTO,
@@ -129,6 +141,8 @@ TOOLS = [
 
 # The name of the tab with the started command's output.
 LOG_TAB = "Log"
+# What marks the lines of the HiFi decoder tab's decode in the Log.
+HIFI_LOG_SOURCE = "hifi-decode"
 # The widest text the status label shows; the label keeps this width.
 STATUS_WIDEST = "Finished with exit code 0 after 99 h 59 min 59 s, 9999999 fields, 999.99 FPS"
 
@@ -429,8 +443,8 @@ HIFI_AUDIO_SUFFIXES = (".flac", ".wav")
 DECODE_HIFI_TIP = (
     "Video8 and Hi8 captures, and those of NTSC Betamax and SuperBeta tapes recorded\n"
     "with HiFi, hold the FM audio with the video. Ticked, a HiFi decoder tab decodes\n"
-    "it from this capture: together with the video decode, or by itself from the\n"
-    "tab's own buttons.\n"
+    "it from this capture: together with the video decode, or by itself when Start\n"
+    "is pressed on that tab with Decode with the video unticked.\n"
     "VHS HiFi is a capture of its own: use a hifi-decode tool for it."
 )
 
@@ -796,13 +810,21 @@ class DecodeLauncherWindow(QWidget):
         self.hifi_with_video_check.setChecked(True)
         self.hifi_with_video_check.setToolTip(
             "Ticked, Start runs this HiFi decode together with the video decode.\n"
-            "Unticked, start it here with Play or Preview."
+            "Unticked, Start on this tab runs the HiFi decode alone, and on the other tabs\n"
+            "the video decode alone."
+        )
+        self.hifi_window_button = QPushButton("Open in HiFi-Decode window")
+        self.hifi_window_button.setToolTip(
+            "Open the HiFi-Decode window with this tab's capture and settings.\n"
+            "The window has its own Play, Pause and Stop, and the audio preview."
         )
         # The HiFi decoder tab: its page, the HiFi-Decode panel on it, and what
         # of the form the panel was last given.
         self._hifi_page: Optional[QWidget] = None
         self._hifi_panel = None
         self._hifi_given: dict = {}
+        # Whether the HiFi decoder tab's decode was the last to say how it stands.
+        self._hifi_status_last = False
 
         self.overwrite_check = QCheckBox("Allow overwrite (--overwrite)")
         self.debug_check = QCheckBox("Enable debug logging (--debug)")
@@ -812,16 +834,20 @@ class DecodeLauncherWindow(QWidget):
         self.command_preview.setReadOnly(True)
 
         self.start_button = QPushButton("Start")
-        self.start_button.setToolTip("Run the selected tool. Its output is shown on the Log tab.")
+        self.start_button.setToolTip(
+            "Run the selected tool. Its output is shown on the Log tab.\n"
+            "With a HiFi decoder tab: its decode too, or alone, as Decode with the video on that tab sets."
+        )
         self.pause_button = QPushButton("Pause")
         self.pause_button.setToolTip(
-            "Hold the running command where it is, then let it go on.\n"
+            "Hold what is running where it is, then let it go on.\n"
             "The memory it uses stays in use while it is held."
         )
         self.stop_button = QPushButton("Stop")
         self.stop_button.setToolTip(
-            "End the running command at once.\n"
-            "A video decode's files keep the fields written up to then."
+            "End what is running.\n"
+            "A video decode ends at once and its files keep the fields written up to then.\n"
+            "A HiFi decode finishes its audio file with what it has decoded."
         )
         # What the started command is doing, at the right of the tab bar.
         self.status_label = QLabel("")
@@ -1161,7 +1187,8 @@ class DecodeLauncherWindow(QWidget):
         self.microarch_locate_button.clicked.connect(self._locate_level_binary)
         self.start_button.clicked.connect(self._start_selected_tool)
         self.pause_button.clicked.connect(self._pause_or_resume)
-        self.stop_button.clicked.connect(self.log_panel.stop)
+        self.stop_button.clicked.connect(self._stop)
+        self.hifi_window_button.clicked.connect(self._open_hifi_window_from_tab)
         self.launch_tbc_tools_button.clicked.connect(self._launch_tbc_tools)
         self.close_button.clicked.connect(self.close)
         self.setWindowTitle(f"Decode Launcher {VERSION}")
@@ -2029,12 +2056,20 @@ class DecodeLauncherWindow(QWidget):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(6, 6, 6, 0)
-        layout.addWidget(self.hifi_with_video_check)
+        top_row = QHBoxLayout()
+        top_row.addWidget(self.hifi_with_video_check)
+        top_row.addStretch(1)
+        top_row.addWidget(self.hifi_window_button)
+        layout.addLayout(top_row)
         layout.addWidget(panel, 1)
         self._hifi_page = page
         self._hifi_panel = panel
         # The tab of a decode that ended may no longer be wanted.
         panel.transportChanged.connect(lambda _state: self._refresh_tool_state())
+        panel.decodeStarted.connect(self._on_hifi_started)
+        panel.logLine.connect(self._on_hifi_log_line)
+        panel.statusChanged.connect(self._on_hifi_status)
+        panel.decodeEnded.connect(self._on_hifi_ended)
 
     def _give_hifi_panel(self) -> None:
         """Hand the HiFi decoder tab what the form states: the capture, the
@@ -2089,29 +2124,52 @@ class DecodeLauncherWindow(QWidget):
     def _start_hifi_with_video(self) -> bool:
         """Start the HiFi decoder tab's decode. False, with the reason shown,
         when it did not start."""
-        panel = self._hifi_panel
-        if panel.busy():
-            QMessageBox.warning(
-                self,
-                "HiFi decoder",
-                "The HiFi decoder tab is still decoding.\n"
-                "Stop it there, or untick Decode with the video to start the video decode alone.",
-            )
-            return False
         self._give_hifi_panel()
         # The form's overwrite choice is the audio file's too.
-        if panel.start_decode(confirm_overwrite=not self.overwrite_check.isChecked()):
+        if self._hifi_panel.start_decode(confirm_overwrite=not self.overwrite_check.isChecked()):
             return True
         self.tab_bar.setCurrentIndex(self.pages.indexOf(self._hifi_page))
         return False
 
+    def _on_hifi_started(self, command: list) -> None:
+        self.log_panel.write_line(HIFI_LOG_SOURCE, f"$ {_shell_join_platform(command)}", NOTICE)
+
+    def _on_hifi_log_line(self, level: str, message: str) -> None:
+        style = FAILURE if level == "ERROR" else WARNING if level == "WARN" else PLAIN
+        self.log_panel.write_line(HIFI_LOG_SOURCE, f"{level} {message}" if level else message, style)
+
+    def _on_hifi_status(self, _text: str) -> None:
+        self._hifi_status_last = True
+        self._refresh_status()
+
+    def _on_hifi_ended(self, as_asked: bool, reason: str) -> None:
+        """The end of the HiFi decoder tab's decode goes to the Log; a failed
+        one brings the Log into view."""
+        said = self._hifi_panel.status_label.text()
+        if as_asked:
+            self.log_panel.write_line(HIFI_LOG_SOURCE, said, NOTICE)
+        else:
+            self.log_panel.write_line(HIFI_LOG_SOURCE, f"{said} {reason}.", FAILURE)
+            self._show_log()
+
+    def _show_log(self) -> None:
+        self.tab_bar.setCurrentIndex(self.pages.indexOf(self.log_panel))
+
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt override)
-        if self.log_panel.busy():
+        running = [
+            name
+            for name, state in (
+                ("The command on the Log tab", self.log_panel.state()),
+                ("The decode of the HiFi decoder tab", self._hifi_state()),
+            )
+            if state != IDLE
+        ]
+        if running:
             answer = QMessageBox.question(
                 self,
-                "Command still running",
-                "The command on the Log tab is still running.\n"
-                "Stop it and close? The files it is writing are left unfinished.",
+                "Still running",
+                "\n".join(f"{name} is still running." for name in running)
+                + "\nStop and close? A command's files are left unfinished; a HiFi decode's audio file is finished.",
             )
             if answer != QMessageBox.StandardButton.Yes:
                 event.ignore()
@@ -2121,10 +2179,25 @@ class DecodeLauncherWindow(QWidget):
             self._hifi_panel.shutdown()
         super().closeEvent(event)
 
+    def _hifi_state(self) -> str:
+        """How the HiFi decoder tab's decode stands, in the Log tab's words."""
+        panel = self._hifi_panel
+        if panel is None or not panel.busy():
+            return IDLE
+        return PAUSED if panel.paused() else RUNNING
+
+    def _transport_state(self) -> str:
+        """How the Log tab's command and the HiFi decoder tab's decode stand
+        together: running while either runs, paused while all there is holds."""
+        states = (self.log_panel.state(), self._hifi_state())
+        if RUNNING in states:
+            return RUNNING
+        return PAUSED if PAUSED in states else IDLE
+
     def _refresh_transport(self) -> None:
-        """Start, Pause and Stop as the Log tab's command stands. The
+        """Start, Pause and Stop as the command and the HiFi decode stand. The
         HiFi-Decode window opens whatever runs."""
-        state = self.log_panel.state()
+        state = self._transport_state()
         opens_window = self._selected_tool().subcommand == HIFI_WINDOW_TOOL
         self.start_button.setEnabled(state == IDLE or opens_window)
         self.pause_button.setEnabled(state != IDLE)
@@ -2139,6 +2212,9 @@ class DecodeLauncherWindow(QWidget):
             self._status_timer.start()
         else:
             self._status_timer.stop()
+        self._hifi_status_last = False
+        if state == IDLE and self.log_panel.failed():
+            self._show_log()
         self._refresh_transport()
         self._refresh_status()
 
@@ -2153,9 +2229,15 @@ class DecodeLauncherWindow(QWidget):
 
     def _refresh_status(self) -> None:
         """The status label: what the command is doing, for how long, and how
-        far a decode is."""
+        far a decode is. The HiFi decoder tab's decode has it while no command
+        runs, and after it once it was the last to end."""
         log = self.log_panel
         state = log.state()
+        label = self.status_label
+        if state == IDLE and (self._hifi_state() != IDLE or self._hifi_status_last):
+            said = f"HiFi: {self._hifi_panel.status_label.text()}"
+            label.setText(label.fontMetrics().elidedText(said, Qt.TextElideMode.ElideRight, label.width() - 4))
+            return
         if state == RUNNING:
             status = f"Running {clock_text(log.running_time())}"
         elif state == PAUSED:
@@ -2170,13 +2252,38 @@ class DecodeLauncherWindow(QWidget):
         self.status_label.setText(f"{status}, {progress}" if progress else status)
 
     def _pause_or_resume(self) -> None:
+        """Hold what runs, or let what is held go on: the command and the
+        HiFi decoder tab's decode alike."""
+        resume = self._transport_state() == PAUSED
         try:
-            if self.log_panel.state() == PAUSED:
+            if resume:
                 self.log_panel.resume()
             else:
                 self.log_panel.pause()
         except OSError as exc:
             QMessageBox.warning(self, "Pause failed", str(exc))
+            return
+        if self._hifi_state() != IDLE:
+            if resume:
+                self._hifi_panel.resume_decode()
+            else:
+                self._hifi_panel.on_pause_clicked()
+
+    def _stop(self) -> None:
+        self.log_panel.stop()
+        if self._hifi_state() != IDLE:
+            self._hifi_panel.on_stop_clicked()
+
+    def _open_hifi_window_from_tab(self) -> None:
+        """Open the HiFi-Decode window on the tab's capture, set as the tab is."""
+        try:
+            settings = self._hifi_panel.get_values()
+        except ValueError as error:
+            QMessageBox.critical(self, "Invalid Value", str(error))
+            return
+        self._open_hifi_window()
+        if not self._hifi_window.busy():
+            self._hifi_window.set_values(settings)
 
     def _open_hifi_window(self) -> None:
         """Show the HiFi-Decode window with the form's capture. One window is
@@ -2203,6 +2310,11 @@ class DecodeLauncherWindow(QWidget):
         tool = self._selected_tool()
         if tool.subcommand == HIFI_WINDOW_TOOL:
             self._open_hifi_window()
+            return
+        if self.pages.currentWidget() is self._hifi_page and not self.hifi_with_video_check.isChecked():
+            # The tab's decode alone.
+            self._give_hifi_panel()
+            self._hifi_panel.start_decode(confirm_overwrite=not self.overwrite_check.isChecked())
             return
         working_directory = self._effective_working_directory()
         if not working_directory.is_dir():
