@@ -149,6 +149,12 @@ text cuts its end.
   pixels there with the `windows` plugin and `WA_DontShowOnScreen`, or on
   Linux, where the off-screen plugin uses the system's fonts.
 
+## Help menu
+
+`HELP_LINKS` lists the entries and the page each opens in the browser
+(`QDesktopServices.openUrl`): the Tape Decode wiki and the README of
+`decode_update.REPO`, and the tbc-tools wiki. The URL is the entry's
+tooltip.
 
 ## hifi-decode tool
 

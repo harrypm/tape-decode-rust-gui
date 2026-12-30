@@ -18,8 +18,8 @@ for its format, Start decodes its audio in the tab to the file
 
 It checks that every text is drawn whole: no text of any tab in a rectangle
 lower than its font or narrower than itself, and each tab's name with all its
-ink, in front and behind.
-
+ink, in front and behind. And the Help menu: its entries and the pages they
+open.
 
 Last it checks the Log tab and the transport: a started command runs with its
 output there, colour sequences taken out and a returned line replaced; Pause
@@ -59,6 +59,7 @@ from PyQt6.QtWidgets import (  # noqa: E402
     QCheckBox,
     QComboBox,
     QLabel,
+    QMenu,
     QPushButton,
     QRadioButton,
     QStyle,
@@ -462,6 +463,36 @@ print(
     else f"FAIL: texts cut: {short + cut_names}"
 )
 
+# Help lists the two wikis and the README, and an entry opens its page.
+opened: list[str] = []
+
+
+class Browser:
+    @staticmethod
+    def openUrl(url) -> bool:
+        opened.append(url.toString())
+        return True
+
+
+desktop = decode_launcher.QDesktopServices
+decode_launcher.QDesktopServices = Browser
+menus = [action.text() for action in window.layout().menuBar().actions()]
+help_menu = next((menu for menu in window.findChildren(QMenu) if menu.title() == "&Help"), None)
+entries = [action.text() for action in help_menu.actions()] if help_menu is not None else []
+for action in help_menu.actions() if help_menu is not None else []:
+    action.trigger()
+decode_launcher.QDesktopServices = desktop
+help_ok = (
+    menus == ["&File", "&Update", "&Help"]
+    and entries == ["Tape Decode wiki", "tbc-tools wiki", "README"]
+    and opened
+    == [
+        "https://github.com/harrypm/tape-decode-rust-gui/wiki",
+        "https://github.com/harrypm/tbc-tools/wiki",
+        "https://github.com/harrypm/tape-decode-rust-gui#readme",
+    ]
+)
+print("OK: Help opens the wikis and the README" if help_ok else f"FAIL: Help menu ({menus}, {entries}, {opened})")
 
 # Start starts the tab's decode with the video decode, or neither. With Decode
 # with the video unticked it starts the tab's decode alone on that tab, and
@@ -935,7 +966,7 @@ window.close()
 sys.exit(
     0
     if moved_total == 0 and command_ok and beta_ok and tool_ok and window_ok
-    and offered and tab_ok and bare_ok and window_set_ok and whole_ok
+    and offered and tab_ok and bare_ok and window_set_ok and whole_ok and help_ok
     and launch_ok and follows and decode_ok and log_ok
     else 1
 )

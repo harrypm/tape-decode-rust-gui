@@ -146,6 +146,12 @@ TOOLS = [
 FORM_TAB = "Video Decode"
 HIFI_TAB = "HiFi Decoder"
 LOG_TAB = "Log"
+# The Help menu: its entries and the page each opens in the browser.
+HELP_LINKS = (
+    ("Tape Decode wiki", f"https://github.com/{decode_update.REPO}/wiki"),
+    ("tbc-tools wiki", "https://github.com/harrypm/tbc-tools/wiki"),
+    ("README", f"https://github.com/{decode_update.REPO}#readme"),
+)
 # What marks the lines of the HiFi decoder tab's decode in the Log.
 HIFI_LOG_SOURCE = "hifi-decode"
 # The widest text the status label shows; the label keeps this width.
@@ -1114,6 +1120,14 @@ class DecodeLauncherWindow(QWidget):
         releases.triggered.connect(lambda: QDesktopServices.openUrl(QUrl(decode_update.RELEASES_PAGE)))
         update_menu.addAction(releases)
 
+        help_menu = bar.addMenu("&Help")
+        for label, url in HELP_LINKS:
+            link = QAction(label, self)
+            link.setStatusTip(url)
+            link.setToolTip(url)
+            link.triggered.connect(lambda _checked=False, url=url: QDesktopServices.openUrl(QUrl(url)))
+            help_menu.addAction(link)
+        help_menu.setToolTipsVisible(True)
         return bar
 
     def _open_params_json(self) -> None:
