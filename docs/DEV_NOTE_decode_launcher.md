@@ -27,8 +27,9 @@ so a missing entry fails CI rather than the user.
 
 Embedded profile names follow `<SYSTEM>_<FORMAT>[_<SPEED>]`.
 `decode_detect.split_profile_name` splits off a trailing speed only when it is
-one of `_VARIANTS` (`SP LP EP VP ET HI HIFI`), so `NTSC_BETAMAX_HIFI` is
-Betamax / HiFi, `PAL_UMATIC` is U-matic / base, `PAL_UMATIC_SP` is U-matic / SP.
+one of `_VARIANTS` (`SP LP EP VP ET HI HIFI 240P 288P`), so `NTSC_BETAMAX_HIFI` is
+Betamax / HiFi, `PAL_UMATIC` is U-matic / base, `PAL_UMATIC_SP` is U-matic / SP,
+`NTSC_CVBS_240P` is Composite Video (CVBS) / 240p.
 Every embedded profile must split and rejoin to itself:
 
 ```python
@@ -41,7 +42,8 @@ Do not split on the JSON `sys_params.base` / `format.base`: those are internal
 
 `ProfileSelector` fills each dropdown from what exists for the choices to its
 left and keeps the user's format/speed when they exist under a new system,
-else falls back to the first that does. It emits `profileChanged(name)` only
+or the speed's counterpart there (`EQUIVALENT_SPEEDS`: 240p on 525 lines is
+288p on 625), else falls back to the first that does. It emits `profileChanged(name)` only
 when the composed name changes. A new system, format or speed needs no code:
 it shows under its profile-name spelling. To give it a readable label or a
 place in the order, add it to `SYSTEM_LABELS`, `FORMAT_LABELS` or
@@ -123,8 +125,9 @@ QT_QPA_PLATFORM=offscreen python3 scripts/dev/check_launcher_layout.py
 
 It drives the selections that change labels and choices and fails if any
 widget's position or size changes. It also checks the Tool list, the
-`cvbs-decode` command built from the form, the profiles that tool offers,
-and that the binary the launcher runs has the command.
+`cvbs-decode` command built from the form, the profiles that tool offers
+(240p and 288p beside Baseband), and that the binary the launcher runs has
+the command.
 
 ## Text is drawn whole (no clipping)
 

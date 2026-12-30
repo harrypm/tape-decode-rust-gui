@@ -42,7 +42,7 @@ _FORMAT_ALIASES = {
 # Variant suffixes; SP is the base profile for every format but U-matic, where
 # PAL_UMATIC_SP is its own profile (that lookup is tried first, see below).
 _VARIANT_ALIASES = {"SLP": "EP"}
-_VARIANTS = ("SP", "LP", "EP", "VP", "ET", "HI", "HIFI")
+_VARIANTS = ("SP", "LP", "EP", "VP", "ET", "HI", "HIFI", "240P", "288P")
 
 # Input formats by file extension.
 _EXTENSION_FORMATS = {
@@ -182,9 +182,14 @@ SPEED_LABELS = {
     "VP": "VP",
     "ET": "ET",
     "HIFI": "HiFi",
+    "240P": "240p",
+    "288P": "288p",
 }
 # A format whose base profile is not its SP speed names the base explicitly.
 BASE_SPEED_LABELS = {"UMATIC": "Low band", "CVBS": "Baseband"}
+# The same variant on the other line system: progressive video runs 240
+# lines on 525-line timing and 288 on 625-line timing.
+EQUIVALENT_SPEEDS = {"240P": "288P", "288P": "240P"}
 
 
 # Systems on 525-line, 59.94 Hz timing; every other system runs 50 fields/s.

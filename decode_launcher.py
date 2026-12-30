@@ -592,6 +592,8 @@ class ProfileSelector(QWidget):
                 [p[2] for p in parts if p[0] == system and p[1] == fmt],
                 decode_detect.SPEED_LABELS,
             )
+            if speed not in speeds:
+                speed = decode_detect.EQUIVALENT_SPEEDS.get(speed, speed)
             speed = self._fill(
                 self.speed_combo, speeds,
                 lambda k: decode_detect.speed_label(fmt, k), speed,

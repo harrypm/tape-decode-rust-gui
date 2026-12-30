@@ -6,9 +6,10 @@ visible widget, drives the selections that change labels and choices (profile
 parts, a composite profile, file-name detection, thread count, the profile
 params JSON path, the HiFi-Decode window and cvbs-decode tools) and reports
 any widget whose position or size changed. Also checks the Tool list, that
-the cvbs-decode tool offers the CVBS profiles alone and builds a cvbs-decode
-command from the form, and that the binary the launcher runs has that
-command. Exits 1 if anything moved or a command is wrong.
+the cvbs-decode tool offers the CVBS profiles alone, with 240p and 288p
+beside Baseband, and builds a cvbs-decode command from the form, and that
+the binary the launcher runs has that command. Exits 1 if anything moved or
+a command is wrong.
 
 It then checks Decode HiFi: offered for the formats that record their FM
 audio with the video, it adds the HiFi decoder tab on the form's capture, and
@@ -201,7 +202,7 @@ only_ok = (
     formats == ["Composite Video (CVBS)"]
     and not selector.format_combo.isEnabled()
     and selector.system_combo.count() == len(cvbs_systems) >= 2
-    and all(name.endswith("_CVBS") for name in selector.profiles())
+    and all(decode_launcher.decode_detect.split_profile_name(name)[1] == "CVBS" for name in selector.profiles())
     and window.clamp_agc_check.isVisible()
     and window.clamp_agc_check.isEnabled()
     and not window.subdeemp_check.isVisible()
@@ -211,6 +212,34 @@ window.input_edit.setText("/x/NTSC_VHS_SP_Tape_07_40msps.flac")
 pump(2.0)
 only_ok = only_ok and selector.profile() == "NTSC_CVBS"
 print("OK: cvbs-decode offers the CVBS profiles alone" if only_ok else f"FAIL: cvbs-decode profiles ({formats}, {selector.profile()}, {cvbs_systems})")
+
+# 240p and 288p are Speed choices beside Baseband: the command takes the
+# profile, the other system keeps the variant, and nothing moves.
+speeds = [selector.speed_combo.itemText(index) for index in range(selector.speed_combo.count())]
+pick(selector.speed_combo, "240p")
+pump(2.0)
+progressive_built = window._build_command(window._selected_tool(), strict=True)
+progressive_moved = [key for key, shape in snapshot().items() if key in baseline and baseline[key] != shape]
+progressive_ok = (
+    speeds == ["Baseband", "240p"]
+    and selector.speed_combo.isEnabled()
+    and selector.profile() == "NTSC_CVBS_240P"
+    and progressive_built[progressive_built.index("--profile") + 1] == "NTSC_CVBS_240P"
+)
+pick(selector.system_combo, "PAL")
+pump(2.0)
+progressive_ok = progressive_ok and selector.profile() == "PAL_CVBS_288P"
+pick(selector.system_combo, "NTSC")
+pump(2.0)
+progressive_ok = progressive_ok and selector.profile() == "NTSC_CVBS_240P"
+pick(selector.speed_combo, "Baseband")
+pump(2.0)
+progressive_ok = progressive_ok and selector.profile() == "NTSC_CVBS" and not progressive_moved
+print(
+    "OK: cvbs-decode 240p/288p"
+    if progressive_ok
+    else f"FAIL: cvbs-decode 240p/288p ({speeds}, {selector.profile()}, {len(progressive_moved)} moved)"
+)
 
 # The binary the launcher runs has the command.
 asked = subprocess.run(
@@ -974,7 +1003,8 @@ log_ok = (
 window.close()
 sys.exit(
     0
-    if moved_total == 0 and tools_ok and command_ok and only_ok and binary_ok and tool_ok and window_ok
+    if moved_total == 0 and tools_ok and command_ok and only_ok and progressive_ok and binary_ok and tool_ok
+    and window_ok
     and offered and tab_ok and bare_ok and window_set_ok and whole_ok and help_ok
     and launch_ok and follows and decode_ok and log_ok
     else 1

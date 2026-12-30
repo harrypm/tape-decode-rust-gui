@@ -171,7 +171,13 @@ def run_selftest() -> int:
     try:
         from decode_runtime import flattened_is_baseband, flattened_is_composite, flattened_profile
 
-        for name, baseband in (("PAL_CVBS", True), ("NTSC_CVBS", True), ("PAL_VHS", False)):
+        for name, baseband in (
+            ("PAL_CVBS", True),
+            ("NTSC_CVBS", True),
+            ("NTSC_CVBS_240P", True),
+            ("PAL_CVBS_288P", True),
+            ("PAL_VHS", False),
+        ):
             data = flattened_profile(name, timeout_seconds=30)
             if data is None:
                 failures.append(f"baseband detection: {name} could not be flattened")
@@ -253,6 +259,9 @@ def run_selftest() -> int:
             failures.append(f"file-name detection: unexpected {found}")
         found = detect("capture_cvbs_pal_16-bit_17.9msps.flac", profiles or [])
         if (found.profile, found.frequency_mhz) != ("PAL_CVBS", "17.9"):
+            failures.append(f"file-name detection: unexpected {found}")
+        found = detect("console_cvbs_ntsc_240p_28.6msps.flac", profiles or [])
+        if (found.profile, found.frequency_mhz) != ("NTSC_CVBS_240P", "28.6"):
             failures.append(f"file-name detection: unexpected {found}")
     except Exception as exc:  # noqa: BLE001
         failures.append(f"file-name detection: {exc}")
