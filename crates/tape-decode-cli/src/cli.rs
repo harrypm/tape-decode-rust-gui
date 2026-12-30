@@ -479,7 +479,7 @@ fn run_decode(mut cli: DecodeArgs, cvbs_only: bool) -> Result<()> {
     let profile_system = system_name(&profile.sys_params);
     let baseband = profile.decoder_params.baseband;
     if cvbs_only && !baseband {
-        bail!("cvbs-decode takes a CVBS profile (list-profiles names them *_CVBS); the profile given is of an RF recording, which decode decodes");
+        bail!("cvbs-decode takes a CVBS profile (list-profiles names them *_CVBS, *_CVBS_240P and *_CVBS_288P); the profile given is of an RF recording, which decode decodes");
     }
     // CVBS single-output formats: composite-colour formats (e.g. SMPTE Type C,
     // Quadruplex), and direct-composite SECAM (Type C / Quadruplex - the

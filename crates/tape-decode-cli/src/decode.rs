@@ -163,13 +163,16 @@ fn luma_matches(a: &LumaOutput, b: &LumaOutput, mt: &MtParams) -> bool {
 /// only the luma decides: chroma whose carrier phase continues across fields
 /// (see [`DecoderSpec::chroma_phase_continuous`]) never agrees between two
 /// decoders, so a stitch there accepts one carrier phase step in the output.
+/// With `compare_order` off the field order does not decide: a progressive
+/// field's is its place in a decoder's output, renumbered when committed.
 fn fields_match(
     a: &WriteableField,
     b: &WriteableField,
     mt: &MtParams,
     compare_chroma: bool,
+    compare_order: bool,
 ) -> bool {
-    if a.info.is_first_field != b.info.is_first_field {
+    if compare_order && a.info.is_first_field != b.info.is_first_field {
         return false;
     }
     if a.info.sync_conf != b.info.sync_conf {
@@ -877,6 +880,7 @@ impl<'a> MtOrchestrator<'a> {
             &aligned,
             &self.mt,
             !self.spec.chroma_phase_continuous(),
+            !self.spec.progressive(),
         )
     }
 

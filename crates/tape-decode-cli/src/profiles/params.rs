@@ -57,6 +57,8 @@ const SYS_LEAVES: &[Leaf] = &[
     Leaf { name: "vsync_ire", path: &["vsync_ire"] },
     // tape-decode's own: vhs-decode takes the colour system from --system.
     Leaf { name: "color_system", path: &["color_system"] },
+    // tape-decode's own: 240p and 288p fields.
+    Leaf { name: "progressive", path: &["progressive"] },
 ];
 
 /// vhs-decode `sys_params` that drive features tape-decode does not have.

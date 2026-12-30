@@ -728,6 +728,9 @@ struct PulseClassificationResult {
     vblank_next: Option<f64>,
     is_first_field: bool,
     prev_hsync_diff: f64,
+    /// The lines a progressive field runs, as measured; an interlaced
+    /// field's follow from its order.
+    field_lines: Option<usize>,
 }
 
 #[inline(always)]
@@ -1414,23 +1417,21 @@ fn median_sample_count(values: &mut [i64]) -> f64 {
     }
 }
 
-fn try_get_pulses_core(
-    spec: &DecoderSpec,
-    raw_pulses: &[PulseSample],
-    field: &DecodedField,
-    inter_field_state: &InterFieldState,
-) -> PulseClassificationResult {
-    let num_pulses = spec.sys_num_pulses as f64;
-    let frame_lines = spec.sys_frame_lines.line_count() as i64;
-    let field_lines = (spec.sys_field_lines[0], spec.sys_field_lines[1]);
-    let is_ntsc = spec.sys_frame_lines == LineSystem::Line525;
+/// The widths, as `(min, max)` in input samples, at which a field's pulses
+/// are hsyncs, equalizing pulses and broad pulses.
+struct PulseWidths {
+    hsync: (f64, f64),
+    eq: (f64, f64),
+    vsync: (f64, f64),
+}
 
+/// The pulse widths of a field, set about its median hsync width: some
+/// sources' sync levels make every pulse shorter or longer than nominal.
+fn pulse_widths(spec: &DecoderSpec, raw_pulses: &[PulseSample]) -> PulseWidths {
     let to_inpx = |us: f64| usectoinpx(spec, us);
 
     let hsync_typical = to_inpx(spec.sys_hsync_pulse_us);
 
-    // Some disks have odd sync levels resulting in short and/or long pulse lengths.
-    // So, take the median hsync and adjust the expected values accordingly.
     let hsync_checkmin = to_inpx(spec.sys_hsync_pulse_us - 1.75);
     let hsync_checkmax = to_inpx(spec.sys_hsync_pulse_us + 2.0);
     let mut hlens = raw_pulses
@@ -1447,15 +1448,80 @@ fn try_get_pulses_core(
     };
 
     let hsync_offset = hsync_median - hsync_typical;
-    let hsync = (hsync_median + to_inpx(-0.7), hsync_median + to_inpx(0.7));
-    let eq = (
-        to_inpx(spec.sys_eq_pulse_us - 0.9) + hsync_offset,
-        to_inpx(spec.sys_eq_pulse_us + 0.9) + hsync_offset,
-    );
-    let vsync = (
-        to_inpx(spec.sys_vsync_pulse_us * 0.5) + hsync_offset,
-        to_inpx(spec.sys_vsync_pulse_us + 1.0) + hsync_offset,
-    );
+    PulseWidths {
+        hsync: (hsync_median + to_inpx(-0.7), hsync_median + to_inpx(0.7)),
+        eq: (
+            to_inpx(spec.sys_eq_pulse_us - 0.9) + hsync_offset,
+            to_inpx(spec.sys_eq_pulse_us + 0.9) + hsync_offset,
+        ),
+        vsync: (
+            to_inpx(spec.sys_vsync_pulse_us * 0.5) + hsync_offset,
+            to_inpx(spec.sys_vsync_pulse_us + 1.0) + hsync_offset,
+        ),
+    }
+}
+
+/// The mean line length over the longest run of hsyncs among the classified
+/// `pulses`, from its spacings within 5 % of the nominal `inlinelen`; the
+/// nominal one without any.
+fn mean_line_len(pulses: &[ValidPulseSample], inlinelen: f64) -> f64 {
+    let mut longrun = (-1isize, -1isize);
+    let mut currun: Option<(isize, isize)> = None;
+    for (idx, pulse) in pulses.iter().enumerate() {
+        if pulse.pulse_type != PulseType::Hsync {
+            if let Some(run) = currun {
+                if run.1 > longrun.1 {
+                    longrun = run;
+                }
+            }
+            currun = None;
+        } else if currun.is_none() {
+            currun = Some((idx as isize, 0));
+        } else if let Some(run) = currun.as_mut() {
+            run.1 += 1;
+        }
+    }
+    if let Some(run) = currun {
+        if run.1 > longrun.1 {
+            longrun = run;
+        }
+    }
+
+    let mut linelens = Vec::new();
+    let start = longrun.0 + 1;
+    let end = longrun.0 + longrun.1;
+    if start < end {
+        for idx in start..end {
+            let idx = idx as usize;
+            let linelen = pulses[idx].start - pulses[idx - 1].start;
+            if inrange(linelen as f64 / inlinelen, 0.95, 1.05) {
+                linelens.push(linelen as f64);
+            }
+        }
+    }
+
+    if linelens.is_empty() {
+        inlinelen
+    } else {
+        linelens.iter().sum::<f64>() / linelens.len() as f64
+    }
+}
+
+fn try_get_pulses_core(
+    spec: &DecoderSpec,
+    raw_pulses: &[PulseSample],
+    field: &DecodedField,
+    inter_field_state: &InterFieldState,
+) -> PulseClassificationResult {
+    if spec.sys_progressive {
+        return try_get_progressive_pulses(spec, raw_pulses, field);
+    }
+    let num_pulses = spec.sys_num_pulses as f64;
+    let frame_lines = spec.sys_frame_lines.line_count() as i64;
+    let field_lines = (spec.sys_field_lines[0], spec.sys_field_lines[1]);
+    let is_ntsc = spec.sys_frame_lines == LineSystem::Line525;
+
+    let PulseWidths { hsync, eq, vsync } = pulse_widths(spec, raw_pulses);
 
     let mut valid_types = Vec::new();
     let mut valid_starts = Vec::new();
@@ -1525,47 +1591,13 @@ fn try_get_pulses_core(
         i = closing + 1;
     }
 
-    // Determine longest run of hsync pulses.
-    let mut longrun = (-1isize, -1isize);
-    let mut currun: Option<(isize, isize)> = None;
-    for (idx, &pulse_type) in valid_types.iter().enumerate() {
-        if pulse_type != PulseType::Hsync {
-            if let Some(run) = currun {
-                if run.1 > longrun.1 {
-                    longrun = run;
-                }
-            }
-            currun = None;
-        } else if currun.is_none() {
-            currun = Some((idx as isize, 0));
-        } else if let Some(run) = currun.as_mut() {
-            run.1 += 1;
-        }
-    }
-    if let Some(run) = currun {
-        if run.1 > longrun.1 {
-            longrun = run;
-        }
-    }
+    let valid_samples = valid_types
+        .iter()
+        .zip(valid_starts.iter())
+        .map(|(&pulse_type, &start)| ValidPulseSample { pulse_type, start })
+        .collect::<Vec<_>>();
 
-    let mut linelens = Vec::new();
-    let start = longrun.0 + 1;
-    let end = longrun.0 + longrun.1;
-    if start < end {
-        for idx in start..end {
-            let idx = idx as usize;
-            let linelen = valid_starts[idx] - valid_starts[idx - 1];
-            if inrange(linelen as f64 / field.inlinelen, 0.95, 1.05) {
-                linelens.push(linelen as f64);
-            }
-        }
-    }
-
-    let meanlinelen: f64 = if linelens.is_empty() {
-        field.inlinelen
-    } else {
-        linelens.iter().sum::<f64>() / linelens.len() as f64
-    };
+    let meanlinelen = mean_line_len(&valid_samples, field.inlinelen);
 
     // Calculate in terms of lines to prevent integer overflow when seeking ahead large amounts.
     let prev_first_hsync_offset_lines = if inter_field_state.prev_first_hsync_readloc != -1 {
@@ -1575,12 +1607,6 @@ fn try_get_pulses_core(
     };
 
     let mut fallback = None;
-
-    let valid_samples = valid_types
-        .iter()
-        .zip(valid_starts.iter())
-        .map(|(&pulse_type, &start)| ValidPulseSample { pulse_type, start })
-        .collect::<Vec<_>>();
 
     if spec.rf_fallback_vsync {
         let mut expected_line0 = None;
@@ -1648,6 +1674,202 @@ fn try_get_pulses_core(
         vblank_next: first_hsync.next_field,
         is_first_field: first_hsync.first_field,
         prev_hsync_diff: first_hsync.prev_hsync_diff,
+        field_lines: None,
+    }
+}
+
+/// Hsyncs at line spacing in a row that a broad pulse must follow to open a
+/// progressive field's vertical sync: after fewer it may be the second or
+/// third broad pulse of an interval the buffer starts within.
+const PROGRESSIVE_OPENING_HSYNCS: usize = 4;
+/// Lines a progressive field may run beyond or short of the shorter
+/// interlaced field: sources run 262 or 263 lines on 525-line timing, 312
+/// or 313 on 625-line timing.
+const PROGRESSIVE_LINE_RANGE: usize = 2;
+/// Hsyncs after the vertical interval whose place between whole lines from
+/// the vertical sync gives the field's line grid.
+const PROGRESSIVE_GRID_HSYNCS: usize = 32;
+
+/// The pulses of a progressive field, classified, and where its vertical
+/// syncs start.
+struct ProgressivePulses {
+    valid: Vec<ValidPulseSample>,
+    /// The start of the first broad pulse of each vertical interval, in
+    /// order.
+    vsyncs: Vec<i64>,
+}
+
+/// Classifies the sync pulses of a progressive (240p, 288p) field. Its
+/// vertical interval may be a first field's equalizing and broad pulses,
+/// broad pulses at line spacing with no equalizing pulses, or a single
+/// pulse lasting lines, so every pulse from the shortest broad pulse up to
+/// a whole vertical interval's length is vertical sync. A vertical sync
+/// starts at such a pulse that hsyncs at line spacing lead into, with at
+/// most a section of equalizing pulses between.
+fn classify_progressive_pulses(
+    raw_pulses: &[PulseSample],
+    widths: &PulseWidths,
+    num_pulses: f64,
+    linelen: f64,
+) -> ProgressivePulses {
+    let section_lines = num_pulses / 2.0;
+    let longest_vsync = 3.0 * section_lines * linelen;
+    let mut valid = Vec::with_capacity(raw_pulses.len());
+    let mut vsyncs = Vec::new();
+    // The hsyncs at line spacing in a row so far, and the last hsync.
+    let mut run = 0usize;
+    let mut last_hsync: Option<i64> = None;
+    let mut in_interval = false;
+    for pulse in raw_pulses {
+        let length = pulse.len as f64;
+        let pulse_type = if inrange(length, widths.hsync.0, widths.hsync.1) {
+            let spaced = last_hsync
+                .is_some_and(|last| inrange((pulse.start - last) as f64 / linelen, 0.9, 1.1));
+            run = if spaced { run + 1 } else { 1 };
+            last_hsync = Some(pulse.start);
+            in_interval = false;
+            PulseType::Hsync
+        } else if length >= widths.vsync.0 && length <= longest_vsync {
+            let opens = !in_interval
+                && run >= PROGRESSIVE_OPENING_HSYNCS
+                && last_hsync.is_some_and(|last| {
+                    ((pulse.start - last) as f64) <= (section_lines + 1.5) * linelen
+                });
+            if opens {
+                vsyncs.push(pulse.start);
+            }
+            in_interval = true;
+            run = 0;
+            PulseType::Vsync
+        } else if inrange(length, widths.eq.0, widths.eq.1) {
+            if in_interval {
+                PulseType::Eqpl2
+            } else {
+                PulseType::Eqpl1
+            }
+        } else {
+            // A pulse of no sync's width breaks the run.
+            run = 0;
+            continue;
+        };
+        valid.push(ValidPulseSample {
+            pulse_type,
+            start: pulse.start,
+        });
+    }
+    ProgressivePulses { valid, vsyncs }
+}
+
+/// Where a progressive field lies in its buffer.
+#[derive(Debug, PartialEq)]
+struct ProgressiveField {
+    line0: f64,
+    /// The field line of the first hsync after the vertical interval.
+    first_hsync_line: f64,
+    first_hsync_loc: f64,
+    /// The lines from this field's vertical sync to the next one's.
+    lines: usize,
+}
+
+/// Locates the first progressive field whose line 0 lies in the buffer.
+/// Line 0 is where a first field's would be, `vsync_line` lines before the
+/// vertical sync, on the grid of the hsyncs after the interval: a source
+/// whose broad pulses start half a line off its hsyncs has its line 0 half
+/// a line earlier, the same in every field. The field runs to the next
+/// vertical sync, or `nominal_lines` when that is out of reach or off by
+/// more than `PROGRESSIVE_LINE_RANGE` lines.
+fn locate_progressive_field(
+    pulses: &ProgressivePulses,
+    meanlinelen: f64,
+    vsync_line: f64,
+    nominal_lines: usize,
+) -> Option<ProgressiveField> {
+    let (index, vsync) = pulses
+        .vsyncs
+        .iter()
+        .enumerate()
+        .find(|&(_, &vsync)| vsync as f64 >= vsync_line * meanlinelen)
+        .map(|(index, &vsync)| (index, vsync as f64))?;
+    let lines = pulses
+        .vsyncs
+        .get(index + 1)
+        .map(|&next| ((next as f64 - vsync) / meanlinelen).round_ties_even() as usize)
+        .filter(|lines| lines.abs_diff(nominal_lines) <= PROGRESSIVE_LINE_RANGE)
+        .unwrap_or(nominal_lines);
+    // The hsyncs after this field's vertical interval and before the next
+    // field's line 0.
+    let field_end = vsync + (lines as f64 - vsync_line) * meanlinelen;
+    let hsyncs: Vec<f64> = pulses
+        .valid
+        .iter()
+        .filter(|pulse| pulse.pulse_type == PulseType::Hsync)
+        .map(|pulse| pulse.start as f64)
+        .filter(|&start| start > vsync && start < field_end)
+        .collect();
+    let &first_hsync = hsyncs.first()?;
+
+    // Where the hsyncs fall between whole lines from the vertical sync, in
+    // lines from -0.5 to 0.5: their circular mean.
+    let tau = std::f64::consts::TAU;
+    let angles = hsyncs
+        .iter()
+        .take(PROGRESSIVE_GRID_HSYNCS)
+        .map(|&start| (tau * (start - vsync) / meanlinelen).sin_cos());
+    let (sin, cos) = angles.fold((0.0f64, 0.0f64), |(sin, cos), (s, c)| (sin + s, cos + c));
+    let phase = sin.atan2(cos) / tau;
+    // The grid line nearest `vsync_line` lines before the vertical sync, the
+    // earlier one of two half a line away.
+    let grid_line = (-vsync_line - phase + 0.25).floor() + phase;
+    let estimate = vsync + grid_line * meanlinelen;
+    // Line 0 is where the field's hsyncs put it at the mean line length.
+    let line0 = hsyncs
+        .iter()
+        .map(|&start| start - ((start - estimate) / meanlinelen).round_ties_even() * meanlinelen)
+        .sum::<f64>()
+        / hsyncs.len() as f64;
+    let first_hsync_line = ((first_hsync - line0) / meanlinelen).round_ties_even();
+    Some(ProgressiveField {
+        line0,
+        first_hsync_line,
+        first_hsync_loc: line0 + first_hsync_line * meanlinelen,
+        lines,
+    })
+}
+
+/// Classifies the pulses of a progressive field and locates its line 0
+/// from its own vertical sync. Every progressive field is decoded as a
+/// first field; the order it is written in follows its place in the output.
+fn try_get_progressive_pulses(
+    spec: &DecoderSpec,
+    raw_pulses: &[PulseSample],
+    field: &DecodedField,
+) -> PulseClassificationResult {
+    let num_pulses = spec.sys_num_pulses as f64;
+    let is_ntsc = spec.sys_frame_lines == LineSystem::Line525;
+    let widths = pulse_widths(spec, raw_pulses);
+    let pulses = classify_progressive_pulses(raw_pulses, &widths, num_pulses, field.inlinelen);
+    let meanlinelen = mean_line_len(&pulses.valid, field.inlinelen);
+
+    // A first field's interval opens this many lines after line 0, and its
+    // broad pulses start a section of equalizing pulses later.
+    let opening_line = field_order_signatures(is_ntsc).0[FIRST_HSYNC_LENGTH];
+    let vsync_line = opening_line + num_pulses / 2.0;
+    let nominal_lines = spec.sys_field_lines[0].min(spec.sys_field_lines[1]) as usize;
+    let located = locate_progressive_field(&pulses, meanlinelen, vsync_line, nominal_lines);
+
+    PulseClassificationResult {
+        valid_pulses: pulses.valid,
+        meanlinelen,
+        line0loc: located.as_ref().map(|field| field.line0),
+        first_hsync_loc: located.as_ref().map(|field| field.first_hsync_loc),
+        first_hsync_loc_line: located.as_ref().map_or(0.0, |field| field.first_hsync_line),
+        // The next field's interval opens as this one's did, its lines on.
+        vblank_next: located
+            .as_ref()
+            .map(|field| field.line0 + (field.lines as f64 + opening_line) * meanlinelen),
+        is_first_field: true,
+        prev_hsync_diff: 0.0,
+        field_lines: located.map(|field| field.lines),
     }
 }
 
@@ -1674,6 +1896,9 @@ pub(crate) struct PulseResult {
     /// The working levels, retuned to the measured ones by the
     /// `--ire0-adjust` modes.
     pub(crate) levels: VideoLevels,
+    /// The lines a progressive field runs, as measured; an interlaced
+    /// field's follow from its order.
+    pub(crate) field_lines: Option<usize>,
 }
 
 /// Sync pulses of a field, with the sync tip and blanking levels they were
@@ -1992,6 +2217,7 @@ pub(crate) fn try_get_pulses(
         sync_level: found.sync_level,
         blank_level: found.blank_level,
         levels,
+        field_lines: result.field_lines,
     })
 }
 
@@ -2073,4 +2299,226 @@ pub(crate) fn refine_levels_from_vsync(
         refine(sync_level, &sync, sync_mean),
         refine(blank_level, &blank, blank_mean),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 525-line field at 8 fsc: line length and pulse widths in samples.
+    const LINE: f64 = 1820.0;
+    const HSYNC: i64 = 135;
+    const EQ: i64 = 66;
+    const BROAD: i64 = 776;
+    const NTSC_VSYNC_LINE: f64 = 4.0;
+
+    fn widths() -> PulseWidths {
+        PulseWidths {
+            hsync: (115.0, 155.0),
+            eq: (40.0, 92.0),
+            vsync: (388.0, 805.0),
+        }
+    }
+
+    /// The vertical interval shapes of progressive sources, as pulses at
+    /// line offsets from line 0.
+    #[derive(Clone, Copy)]
+    enum Interval {
+        /// A first field's: equalizing pulses from line 1, broad pulses
+        /// from line 4, equalizing pulses from line 7, hsyncs from line 10.
+        FirstField,
+        /// The same half a line later, as a second field's opens.
+        HalfLine,
+        /// Three broad pulses of almost a line each from line 4, no
+        /// equalizing pulses (an 8-bit console's).
+        BroadOnly,
+        /// One pulse from line 4 lasting three lines less an hsync.
+        LongPulse,
+    }
+
+    /// The pulses of a field whose line 0 is at `line0`: its hsyncs, the
+    /// vertical interval, and hsyncs up to `lines`.
+    fn field_pulses(line0: f64, lines: usize, interval: Interval) -> Vec<PulseSample> {
+        let at = |line: f64, len: i64| PulseSample {
+            start: (line0 + line * LINE).round() as i64,
+            len,
+        };
+        let mut pulses = vec![at(0.0, HSYNC)];
+        let first_hsync = match interval {
+            Interval::FirstField | Interval::HalfLine => {
+                let shift = if matches!(interval, Interval::HalfLine) {
+                    0.5
+                } else {
+                    0.0
+                };
+                for half in 0..18 {
+                    let line = 1.0 + shift + half as f64 * 0.5;
+                    let len = if (6..12).contains(&half) { BROAD } else { EQ };
+                    pulses.push(at(line, len));
+                }
+                // The last equalizing pulse is at line 9.5, or 10 half a
+                // line later.
+                if matches!(interval, Interval::HalfLine) {
+                    11
+                } else {
+                    10
+                }
+            }
+            Interval::BroadOnly => {
+                for line in 1..4 {
+                    pulses.push(at(line as f64, HSYNC));
+                }
+                for line in 4..7 {
+                    pulses.push(at(line as f64, (LINE - 4.3 * 28.6) as i64));
+                }
+                7
+            }
+            Interval::LongPulse => {
+                for line in 1..4 {
+                    pulses.push(at(line as f64, HSYNC));
+                }
+                pulses.push(at(4.0, (3.0 * LINE) as i64 - HSYNC));
+                7
+            }
+        };
+        for line in first_hsync..lines {
+            pulses.push(at(line as f64, HSYNC));
+        }
+        pulses
+    }
+
+    /// `count` fields of `lines` lines each, the first with line 0 at `start`,
+    /// with the hsyncs of the field before it ahead of the first.
+    fn fields(start: f64, lines: usize, count: usize, interval: Interval) -> Vec<PulseSample> {
+        let mut pulses: Vec<PulseSample> = (1..=12)
+            .rev()
+            .map(|before| PulseSample {
+                start: (start - before as f64 * LINE).round() as i64,
+                len: HSYNC,
+            })
+            .filter(|pulse| pulse.start >= 0)
+            .collect();
+        for field in 0..count {
+            pulses.extend(field_pulses(
+                start + (field * lines) as f64 * LINE,
+                lines,
+                interval,
+            ));
+        }
+        pulses
+    }
+
+    fn locate(pulses: &[PulseSample]) -> Option<ProgressiveField> {
+        let classified = classify_progressive_pulses(pulses, &widths(), 6.0, LINE);
+        locate_progressive_field(&classified, LINE, NTSC_VSYNC_LINE, 262)
+    }
+
+    fn assert_field(
+        found: Option<ProgressiveField>,
+        line0: f64,
+        first_hsync_line: f64,
+        lines: usize,
+    ) {
+        let found = found.expect("the field is located");
+        assert!(
+            (found.line0 - line0).abs() < 0.5,
+            "line 0 at {} for {line0}",
+            found.line0
+        );
+        assert_eq!(found.first_hsync_line, first_hsync_line);
+        assert_eq!(found.lines, lines);
+        assert!((found.first_hsync_loc - (found.line0 + first_hsync_line * LINE)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn every_interval_shape_puts_line_0_where_a_first_field_has_it() {
+        let start = 20.0 * LINE;
+        for (interval, first_hsync_line) in [
+            (Interval::FirstField, 10.0),
+            (Interval::BroadOnly, 7.0),
+            (Interval::LongPulse, 7.0),
+        ] {
+            assert_field(
+                locate(&fields(start, 262, 2, interval)),
+                start,
+                first_hsync_line,
+                262,
+            );
+        }
+    }
+
+    #[test]
+    fn an_interval_half_a_line_off_the_hsyncs_has_line_0_half_a_line_earlier() {
+        let start = 20.0 * LINE;
+        // Broad pulses 4.5 lines after the hsync before the interval: line 0
+        // is that hsync, the earlier of the two half a line from 4 lines
+        // before them, every field alike.
+        assert_field(
+            locate(&fields(start, 262, 2, Interval::HalfLine)),
+            start,
+            11.0,
+            262,
+        );
+    }
+
+    #[test]
+    fn the_line_count_runs_to_the_next_vertical_sync() {
+        let start = 20.0 * LINE;
+        assert_field(
+            locate(&fields(start, 263, 2, Interval::BroadOnly)),
+            start,
+            7.0,
+            263,
+        );
+        // Without a next vertical sync in reach the field runs the nominal
+        // lines; with one too far off as well.
+        assert_field(
+            locate(&fields(start, 263, 1, Interval::BroadOnly)),
+            start,
+            7.0,
+            262,
+        );
+        assert_field(
+            locate(&fields(start, 270, 2, Interval::BroadOnly)),
+            start,
+            7.0,
+            262,
+        );
+    }
+
+    #[test]
+    fn a_buffer_starting_inside_an_interval_takes_the_next_field() {
+        let start = 20.0 * LINE;
+        let pulses = fields(start, 262, 3, Interval::BroadOnly);
+        // Drop everything before the second broad pulse of the first field.
+        let second_broad = (start + 5.0 * LINE).round() as i64;
+        let late: Vec<PulseSample> = pulses
+            .into_iter()
+            .filter(|pulse| pulse.start >= second_broad)
+            .collect();
+        assert_field(locate(&late), start + 262.0 * LINE, 7.0, 262);
+    }
+
+    #[test]
+    fn a_field_whose_line_0_is_before_the_buffer_takes_the_next_field() {
+        // Line 0 two lines before the buffer starts.
+        let start = -2.0 * LINE;
+        let pulses: Vec<PulseSample> = fields(start, 262, 3, Interval::FirstField)
+            .into_iter()
+            .filter(|pulse| pulse.start >= 0)
+            .collect();
+        assert_field(locate(&pulses), start + 262.0 * LINE, 10.0, 262);
+    }
+
+    #[test]
+    fn a_broad_pulse_after_too_few_hsyncs_opens_no_vertical_sync() {
+        let pulses = fields(2.0 * LINE, 262, 1, Interval::BroadOnly);
+        // Only the two hsyncs before the broad pulses are left.
+        let short: Vec<PulseSample> = pulses
+            .into_iter()
+            .filter(|pulse| pulse.start >= (4.0 * LINE) as i64)
+            .collect();
+        let classified = classify_progressive_pulses(&short, &widths(), 6.0, LINE);
+        assert!(classified.vsyncs.is_empty());
+    }
 }

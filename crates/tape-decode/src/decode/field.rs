@@ -1084,8 +1084,12 @@ pub(crate) fn predecode_field_from_rawdecode(
     let next_field = if let Some(res) = res.as_ref() {
         let is_first_field = pending_field.is_first_field.unwrap_or(false);
         let is_525 = spec.sys_frame_lines == LineSystem::Line525;
-        // The output geometry follows the line system and the field order.
-        pending_field.linecount = Some(spec.sys_field_lines[usize::from(!is_first_field)] as usize);
+        // The output geometry follows the line system and the field order; a
+        // progressive field runs the lines measured to the next one.
+        pending_field.linecount = Some(
+            res.field_lines
+                .unwrap_or(spec.sys_field_lines[usize::from(!is_first_field)] as usize),
+        );
         if is_525 {
             pending_field.out_scale =
                 Some(f64::from(0xC800 - 0x0400) / (100.0 - f64::from(spec.sys_vsync_ire)));
@@ -1093,7 +1097,8 @@ pub(crate) fn predecode_field_from_rawdecode(
             pending_field.lineoffset = if is_first_field { 2 } else { 3 };
             pending_field.out_scale =
                 Some(f64::from(0xD300 - 0x0100) / (100.0 - f64::from(spec.sys_vsync_ire)));
-            pending_field.field_phase_id = Some(1);
+            // A progressive field's follows the order it is written in.
+            pending_field.field_phase_id = (!spec.sys_progressive).then_some(1);
         }
 
         // Number of lines to actually process. This is set so that the entire following

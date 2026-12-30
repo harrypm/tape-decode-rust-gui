@@ -929,8 +929,11 @@ pub struct WriteableField {
     picture: Arc<WriteablePicture>,
     /// The signal-derived field phase ID, or `None` when `info.field_phase_id`
     /// follows the field's position in the output instead (see
-    /// [`Self::set_sequence_position`]).
+    /// [`Self::set_sequence_position`]). A progressive field's is told as a
+    /// first field's.
     field_phase_id_raw: Option<i64>,
+    /// A progressive field, whose order is its place in the output.
+    order_from_position: bool,
     /// Set when the chroma was phase-compensated onto the NTSC color-frame
     /// sequence: the second color frame is then written with the chroma
     /// inverted.
@@ -962,6 +965,17 @@ fn sequence_field_phase_id(first_field: bool, seq_no: usize) -> i64 {
     }
 }
 
+/// The fieldPhaseID of a second field with the burst of a first field of
+/// NTSC fieldPhaseID `first_field_id`: fields 1 and 4 carry the burst's
+/// positive phase on their even lines, 2 and 3 the negative.
+fn ntsc_second_field_phase_id(first_field_id: i64) -> i64 {
+    match first_field_id {
+        1 => 4,
+        3 => 2,
+        other => unreachable!("a first field's NTSC fieldPhaseID is 1 or 3, not {other}"),
+    }
+}
+
 impl WriteableField {
     fn new(
         info: FieldInfoEntry,
@@ -969,11 +983,13 @@ impl WriteableField {
         chroma: Option<Vec<u16>>,
         field: &DecodedField,
         color_framed: bool,
+        order_from_position: bool,
     ) -> Self {
         Self {
             info,
             picture: Arc::new(WriteablePicture { luma, chroma }),
             field_phase_id_raw: field.field_phase_id,
+            order_from_position,
             color_framed,
         }
     }
@@ -981,12 +997,22 @@ impl WriteableField {
     /// Number the field for its position in the output and derive the
     /// metadata that follows from it: the decoder numbers each field as it
     /// emits it, and the multithreaded stitch renumbers a worker's fields
-    /// onto the global sequence.
+    /// onto the global sequence. Progressive fields are written first and
+    /// second field in turn from the output's first.
     pub fn set_sequence_position(&mut self, seq_no: usize) {
         self.info.seq_no = seq_no;
-        self.info.field_phase_id = self
-            .field_phase_id_raw
-            .unwrap_or_else(|| sequence_field_phase_id(self.info.is_first_field, seq_no));
+        if self.order_from_position {
+            let first_field = seq_no % 2 == 1;
+            self.info.is_first_field = first_field;
+            self.info.detected_first_field = first_field;
+        }
+        self.info.field_phase_id = match self.field_phase_id_raw {
+            Some(id) if self.order_from_position && !self.info.is_first_field => {
+                ntsc_second_field_phase_id(id)
+            }
+            Some(id) => id,
+            None => sequence_field_phase_id(self.info.is_first_field, seq_no),
+        };
     }
 
     #[inline]
@@ -1543,8 +1569,11 @@ impl Decoder {
 
             let detected_first_field = field_obj.is_first_field.unwrap_or(false);
             let file_loc = field_obj.output_start_sample().round() as u64;
-            // The output starts on a first field.
-            if self.output.len != 0 || detected_first_field {
+            // The output starts on a first field. A progressive field's order
+            // is its place in the output (see
+            // `WriteableField::set_sequence_position`).
+            let progressive = self.spec.sys_progressive;
+            if progressive || self.output.len != 0 || detected_first_field {
                 // How many fields an invalid stretch lost is unknown, so the
                 // inversion established before it no longer holds.
                 if field_obj.prevfield.is_none() {
@@ -1587,7 +1616,7 @@ impl Decoder {
 
                 // Interlaced video requires alternating fields. Handle cases where
                 // fields repeat (recording breaks, progressive content, etc.).
-                if self.output.last_written == Some(is_first_field) {
+                if !progressive && self.output.last_written == Some(is_first_field) {
                     let [previous, before_previous] = self.output.decoded;
                     let previous = previous.expect("a written field was decoded");
                     // The spacing of this and the previous decoded field's
@@ -1665,6 +1694,7 @@ impl Decoder {
                         picture_chroma.take(),
                         &field_obj,
                         color_framed,
+                        progressive,
                     );
                     // Kept by written order: the duplicate written before a
                     // repeated field is the latest field of the other order.
@@ -1747,5 +1777,90 @@ impl Decoder {
             active_video_start: to_sample(spec.sys_active_video_us[0]),
             active_video_end: to_sample(spec.sys_active_video_us[1]),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn field(field_phase_id_raw: Option<i64>, order_from_position: bool) -> WriteableField {
+        WriteableField {
+            info: FieldInfoEntry {
+                is_first_field: true,
+                detected_first_field: true,
+                is_duplicate_field: false,
+                burst_start_line: 0,
+                sync_conf: 100,
+                seq_no: 0,
+                disk_loc: 0.0,
+                file_loc: 0,
+                field_phase_id: 0,
+                vits_metrics: VitsMetrics {
+                    w_snr: None,
+                    b_psnr: None,
+                },
+                drop_outs: None,
+                decode_faults: None,
+            },
+            picture: Arc::new(WriteablePicture {
+                luma: LumaOutput::Encoded(Vec::new()),
+                chroma: None,
+            }),
+            field_phase_id_raw,
+            order_from_position,
+            color_framed: false,
+        }
+    }
+
+    /// (isFirstField, detectedFirstField, fieldPhaseID) at each of the
+    /// output positions 1 to 4.
+    fn placed(mut field: WriteableField) -> Vec<(bool, bool, i64)> {
+        (1..=4)
+            .map(|seq_no| {
+                field.set_sequence_position(seq_no);
+                (
+                    field.info.is_first_field,
+                    field.info.detected_first_field,
+                    field.info.field_phase_id,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn progressive_fields_alternate_from_a_first_field_by_their_place() {
+        assert_eq!(
+            placed(field(None, true)),
+            [
+                (true, true, 1),
+                (false, false, 2),
+                (true, true, 3),
+                (false, false, 4)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_progressive_field_keeps_its_burst_phase_written_second() {
+        // The chroma decoder reads 1 and 4 as the positive burst phase on
+        // the even lines, 2 and 3 as the negative.
+        let ids = |raw| {
+            placed(field(Some(raw), true))
+                .iter()
+                .map(|&(.., id)| id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(1), [1, 4, 1, 4]);
+        assert_eq!(ids(3), [3, 2, 3, 2]);
+    }
+
+    #[test]
+    fn an_interlaced_field_keeps_its_order_and_phase() {
+        let mut second = field(Some(2), false);
+        second.info.is_first_field = false;
+        assert!(placed(second)
+            .iter()
+            .all(|&placed| placed == (false, true, 2)));
     }
 }

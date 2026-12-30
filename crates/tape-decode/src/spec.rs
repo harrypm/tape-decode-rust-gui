@@ -121,6 +121,8 @@ pub struct DecoderSpec {
     pub(crate) sys_fsc_mhz: f64,
     pub(crate) sys_frame_lines: LineSystem,
     pub(crate) sys_field_lines: [i64; 2],
+    /// Progressive fields (240p, 288p): see [`SysParams::progressive`].
+    pub(crate) sys_progressive: bool,
     pub(crate) sys_line_period: f64,
     pub(crate) sys_active_video_us: [f64; 2],
     pub(crate) sys_fps: f64,
@@ -290,6 +292,14 @@ impl DecoderSpec {
         }
         if !baseband && request.baseband_fixed_levels {
             bail!("--no-auto-sync applies to baseband (CVBS) profiles only");
+        }
+        if sys_params.progressive
+            && (request.fallback_vsync
+                || request.rf_relaxed_line0
+                || request.rf_field_order_confidence != 100
+                || request.field_order_action != FieldOrderAction::Detect)
+        {
+            bail!("a progressive (240p, 288p) profile finds each field from its own vertical sync and writes the fields in turn: --fallback-vsync, --relaxed-line0, --field-order-confidence and --field-order-action do not apply");
         }
         let clamp_agc = request
             .clamp_agc
@@ -939,6 +949,7 @@ impl DecoderSpec {
             sys_fsc_mhz: sys_params.fsc_mhz,
             sys_frame_lines: sys_params.frame_lines,
             sys_field_lines: sys_params.field_lines,
+            sys_progressive: sys_params.progressive,
             sys_line_period: sys_params.line_period,
             sys_active_video_us: sys_params.active_video_us,
             sys_fps: sys_params.fps,
@@ -1150,6 +1161,13 @@ impl DecoderSpec {
     #[inline]
     pub fn decodes_chroma(&self) -> bool {
         self.rf_write_chroma
+    }
+
+    /// Whether the fields are progressive (240p, 288p): their order is
+    /// their place in the output, not a property of the field.
+    #[inline]
+    pub fn progressive(&self) -> bool {
+        self.sys_progressive
     }
 }
 

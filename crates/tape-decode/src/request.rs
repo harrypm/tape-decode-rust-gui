@@ -159,6 +159,12 @@ pub struct SysParams {
     pub fsc_mhz: f64,
     pub frame_lines: LineSystem,
     pub field_lines: [i64; 2],
+    /// The fields are not interlaced (240p, 288p): each opens on a first
+    /// field's vertical interval, or one of the shapes a progressive source
+    /// gives it, and runs a whole number of lines, the shorter field's or
+    /// a line or two more.
+    #[serde(default)]
+    pub progressive: bool,
     pub line_period: f64,
     pub active_video_us: [f64; 2],
     pub fps: f64,

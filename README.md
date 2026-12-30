@@ -770,6 +770,14 @@ tape-decode cvbs-decode \
 - The luma band is limited to the video bandwidth before the 4fsc resample (`video_lpf_freq`: 12 MHz for 525-line, 14 MHz for 625-line, half of which is the -6 dB point), which keeps noise above the output's Nyquist frequency from folding into the picture.
 - `--nldeemp` and `--subdeemp` are refused. `MPAL_CVBS` has been tested on hacktv-generated PAL-M only, not yet on a hardware capture.
 
+`NTSC_CVBS_240P`, `MPAL_CVBS_240P`, `PAL_CVBS_288P` and `SECAM_CVBS_288P` decode progressive video, the 240 or 288 lines a field of game consoles and home computers that do not interlace:
+
+- Each field is found from its own vertical sync and runs to the next one: 262 or 263 lines on 525-line timing, 312 or 313 on 625-line timing. The vertical sync may be a standard first field's equalizing and broad pulses, broad pulses alone (as the NES sends), or one long pulse.
+- Every field is placed as a first field, so the picture stays on the same output rows from field to field. A vertical sync that starts half a line off the source's lines, as a second field's does, puts line 0 on the earlier of the two lines it falls between, in every field alike.
+- The fields are written first and second in turn from the first one, so the `.tbc` stays the field sequence tbc-tools expect. `--fallback-vsync`, `--relaxed-line0`, `--field-order-confidence` and `--field-order-action` are refused: they steer the interlaced field order.
+- On NTSC the colour burst sets `fieldPhaseID` as on interlaced video when the source's subcarrier is locked to its lines; a console whose lines hold another count of subcarrier cycles (the NES and the Genesis) is timed by its sync, and its `fieldPhaseID` follows its place in the output.
+- Tested on an NES capture and on hacktv-generated signals; not yet on a 288p hardware capture.
+
 **FM audio (VHS HiFi, Video8, Hi8 and Betamax HiFi)**
 
 `hifi-decode` decodes the FM audio the video heads recorded: VHS and S-VHS HiFi and Video8 and Hi8 AFM, the port of vhs-decode's `hifi-decode`, and NTSC Betamax HiFi, after the decoder of MISRC GUI. It takes the profiles, input formats and `--frequency` of `decode`, from a capture of the HiFi RF alone or of the video and HiFi RF together; the profile gives the carrier frequencies and the format its deviation, emphasis and noise reduction.
