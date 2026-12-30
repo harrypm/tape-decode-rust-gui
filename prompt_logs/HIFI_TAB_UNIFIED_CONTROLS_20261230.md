@@ -207,3 +207,70 @@ CRLF in the repository (since before this branch); a blob for them made with
 
 Not checked: the built EXE's tab row by a person; the Help entries opening a
 real browser (the check stands in for it); macOS.
+
+## Fourth prompt: the Tool list and cvbs-decode (838a355, a4d9e44, f09b8c8)
+
+Asked which binary was meant, the user answered "Well its missing" with a
+screenshot of the open Tool dropdown of the 80 build (decode, two
+hifi-decode entries, list-profiles, compare, write-profile, the last three
+with "(Log tab)"), then "git rid of the extra tab under tool and add
+cvbs-decode".
+
+CVBS decoding was in that build, as the last entry of the Format dropdown
+under the decode tool; the Tool list had nothing for it.
+
+Asked back:
+
+- Which entry is the extra one: answered "2/4", read as the second and the
+  fourth choice offered: remove "hifi-decode (guided)", and take "(Log tab)"
+  out of the three names.
+- How to add cvbs-decode, the binary having no such command: answered "Real
+  cvbs-decode command".
+
+### Done
+
+- `tape-decode cvbs-decode` (cli.rs): `decode` for the CVBS profiles alone.
+  Same arguments, same decode; a profile that is not a baseband one is
+  refused before an output file is made. `decode` takes CVBS profiles as
+  before.
+- Tool list: decode (guided), cvbs-decode (guided), hifi-decode (HiFi-Decode
+  window), list-profiles, compare, write-profile.
+- cvbs-decode (guided) builds `tape-decode cvbs-decode` from the form and
+  offers the CVBS profiles alone (Format fixed and disabled, System the
+  systems that have one, file names set the system only).
+- hifi-decode (guided) removed with its options, command builder and checks
+  (303 lines out of `decode_launcher.py`). HiFi stays in the HiFi Decoder
+  tab and the HiFi-Decode window.
+- Self-test: the bundled binary must have `cvbs-decode`.
+- Screenshot `launcher-hifi-dark.png` replaced by `launcher-cvbs-dark.png`.
+
+### Checks
+
+| Check | Where | Result |
+|---|---|---|
+| `decode` against `cvbs-decode`, PAL_CVBS, `--mt-threads 4`, `testing_capture_2026.05.11_15.13.46_cvbs_pal_rf_16-bit_17.9msps.flac` | Decode PC | same `.tbc` (2,138,635,100 bytes, sha256 1e55c6a21e31008269ecd2faec6484dfd37b59ef09cc848b9458fc4dd3a2f84b), metadata equal, 3010 fields |
+| `cvbs-decode --profile PAL_VHS` | Decode PC, and the built Windows EXE | exit code 1, no output file |
+| cvbs-decode from the launcher's Start on that capture | Decode PC, off-screen | command `tape-decode cvbs-decode ... --profile PAL_CVBS`, exit code 0, status "3010 fields", `.tbc` sha256 as above |
+| `check_launcher_layout.py` | Decode PC (no capture) 28 of 28; Windows 10 with `--capture` 30 of 30 | pass |
+| `check_hifi_window.py --capture` | Windows display | 30 of 30 |
+| `decode.py --selftest` | Decode PC | `SELFTEST OK` |
+| Bundle steps by hand | this PC | `SELFTEST OK`, `WINDOWS_ICON_OK` |
+
+Windows level builds made again from the tree in
+`L:\tape-decode-exe-build\src` (`rust_levels.ps1`, nightly 1.103.0 of
+2026-12-24): v1 5,808,128, v2 5,820,416, v3 5,890,048, v4 5,779,456 bytes.
+This CPU is x86-64-v3: the v4 build does not start here (0xC000001D); its
+file holds the new command's text.
+
+Build: `L:\tape-decode-exe-build\decode-rust-gui-windows_4.4.1-88-gf09b8c8_x86_64`
+(folder), `.zip` sha256 959508F5877CD90A1DCDAB1815090DFA06951A71AD0EC09FCB689B2D286DE591,
+`_setup.exe` sha256 946F3AD563C4A48357C2C568D3EE4F9101D33CD7E5EF0786589EAF581A2796FA.
+
+### Not checked
+
+- A CVBS decode on Windows (no CVBS capture on this PC); the Windows binary
+  was run for its help and its refusal only.
+- macOS, Linux arm64, Android: no build of the new binary made.
+- The built window by a person.
+- "2/4" was read as two choices; if only the second was meant, the three
+  names want their "(Log tab)" back.
