@@ -6,9 +6,9 @@ docs/images/:
 - launcher-dark.png: a VHS NTSC LP capture detected from its file name;
 - launcher-format-dark.png: the Format dropdown open on βmax;
 - launcher-update-menu-dark.png: the Update menu open;
-- launcher-hifi-dark.png: the hifi-decode tool on a VHS PAL HiFi capture;
-- launcher-hifi-window-dark.png: the HiFi-Decode window on that capture, its
-  expander controls open.
+- launcher-cvbs-dark.png: the cvbs-decode tool on a PAL CVBS capture;
+- launcher-hifi-window-dark.png: the HiFi-Decode window on a VHS PAL HiFi
+  capture, its expander controls open.
 - launcher-hifi-tab-dark.png: Decode HiFi ticked for a Hi8 capture, the HiFi
   decoder tab in front.
 - launcher-log-tab-dark.png: the Log tab after a list-profiles run.
@@ -101,13 +101,16 @@ image = with_popup(menu, bar.mapTo(window, corner))
 menu.hide()
 image.save(str(args.out / "launcher-update-menu-dark.png"))
 
-window.input_edit.setText("/captures/VHS_PAL_SP_Concert_Tape_07_hifi_rf_8-bit_10msps.flac")
+window.input_edit.setText("/captures/Camcorder_out_cvbs_pal_16-bit_17.9msps.flac")
 window.tool_combo.setCurrentIndex(
-    [tool.subcommand for tool in decode_launcher.TOOLS].index("hifi-decode")
+    [tool.subcommand for tool in decode_launcher.TOOLS].index("cvbs-decode")
 )
-pump(2.0)
-window.grab().save(str(args.out / "launcher-hifi-dark.png"))
+pump(2.5)
+window.grab().save(str(args.out / "launcher-cvbs-dark.png"))
 
+window.tool_combo.setCurrentIndex(0)
+window.input_edit.setText("/captures/VHS_PAL_SP_Concert_Tape_07_hifi_rf_8-bit_10msps.flac")
+pump(2.0)
 window._open_hifi_window()
 hifi = window._hifi_window
 hifi.threads_spinbox.setValue(8)
@@ -144,6 +147,6 @@ window.grab().save(str(args.out / "launcher-log-tab-dark.png"))
 
 print(
     f"wrote {args.out}/launcher-dark.png, launcher-format-dark.png, "
-    "launcher-update-menu-dark.png, launcher-hifi-dark.png, launcher-hifi-window-dark.png, "
+    "launcher-update-menu-dark.png, launcher-cvbs-dark.png, launcher-hifi-window-dark.png, "
     "launcher-hifi-tab-dark.png, launcher-log-tab-dark.png"
 )

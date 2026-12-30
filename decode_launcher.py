@@ -96,10 +96,19 @@ class ToolSpec:
     label: str
     subcommand: str
     notes: str = ""
+    # The one format of the profiles a decode tool offers; "" offers them all.
+    format: str = ""
+
+    @property
+    def decodes_video(self) -> bool:
+        """Whether the tool decodes a capture to video from the form's fields."""
+        return self.subcommand in ("decode", "cvbs-decode")
 
 
 # The tool that opens a window of the launcher instead of running a command.
 HIFI_WINDOW_TOOL = "hifi-window"
+# The format part of the profiles of composite video (CVBS) captures.
+CVBS_FORMAT = "CVBS"
 
 
 TOOLS = [
@@ -109,12 +118,15 @@ TOOLS = [
         notes="Builds a decode command from the form fields; Start runs it, with its output on the Log tab.",
     ),
     ToolSpec(
-        label="tape-decode hifi-decode (guided)",
-        subcommand="hifi-decode",
+        label="tape-decode cvbs-decode (guided)",
+        subcommand="cvbs-decode",
         notes=(
-            "Decodes the FM audio (VHS HiFi, Video8, Hi8, Betamax HiFi) of an RF capture to an audio file,\n"
-            "from the form fields and the HiFi options."
+            "Decodes a capture of the composite video signal itself (CVBS), not of a tape's RF:\n"
+            "builds a cvbs-decode command from the form fields, with the Composite Video (CVBS)\n"
+            "profile of the chosen system and the CVBS options (clamp + AGC, fixed levels,\n"
+            "right-hand hsync). Start runs it, with its output on the Log tab."
         ),
+        format=CVBS_FORMAT,
     ),
     ToolSpec(
         label="tape-decode hifi-decode (HiFi-Decode window)",
@@ -126,19 +138,19 @@ TOOLS = [
         ),
     ),
     ToolSpec(
-        label="tape-decode list-profiles (Log tab)",
+        label="tape-decode list-profiles",
         subcommand="list-profiles",
-        notes="Runs list-profiles; optional flags can be added in Extra arguments.",
+        notes="Runs list-profiles, with its output on the Log tab; optional flags can be added in Extra arguments.",
     ),
     ToolSpec(
-        label="tape-decode compare (Log tab)",
+        label="tape-decode compare",
         subcommand="compare",
-        notes="Runs compare; provide required compare arguments in Extra arguments.",
+        notes="Runs compare, with its output on the Log tab; provide required compare arguments in Extra arguments.",
     ),
     ToolSpec(
-        label="tape-decode write-profile (Log tab)",
+        label="tape-decode write-profile",
         subcommand="write-profile",
-        notes="Runs write-profile; provide required arguments in Extra arguments.",
+        notes="Runs write-profile, with its output on the Log tab; provide required arguments in Extra arguments.",
     ),
 ]
 
@@ -430,33 +442,14 @@ FM_AUDIO_NOTCH_OPTIONS = [
 ]
 FM_AUDIO_NOTCH_DEFAULT_INDEX = 0
 
-# hifi-decode choices: (label, option value; None leaves it to the format).
-HIFI_AUDIO_MODE_OPTIONS = [
-    ("Format default", None),
-    ("Stereo (L, R)", "stereo"),
-    ("Stereo (L+R, L-R)", "mid-side"),
-    ("Dual Mono (L) (R)", "dual-mono"),
-    ("Dual Mono (L+R) (L-R)", "dual-mono-mid-side"),
-    ("Mono (L)", "left"),
-    ("Mono (R)", "right"),
-    ("Mono Sum (L+R)", "sum"),
-]
-HIFI_AUDIO_RATES = ["44100", "48000", "96000", "192000"]
-HIFI_AUDIO_RATE_DEFAULT = "48000"
-# (label, file extension): the extension selects the container.
-HIFI_OUTPUT_FORMATS = [("FLAC 24-bit", "flac"), ("WAV 16-bit", "wav")]
-HIFI_DROPOUT_OPTIONS = [
-    ("Fill from other channel", "full"),
-    ("Mute", "mute"),
-    ("Off", "off"),
-]
+# What the name of an audio file ends in.
 HIFI_AUDIO_SUFFIXES = (".flac", ".wav")
 DECODE_HIFI_TIP = (
     "Video8 and Hi8 captures, and those of NTSC Betamax and SuperBeta tapes recorded\n"
     "with HiFi, hold the FM audio with the video. Ticked, a HiFi Decoder tab decodes\n"
     "it from this capture: together with the video decode, or by itself when Start\n"
     "is pressed on that tab with Decode with the video unticked.\n"
-    "VHS HiFi is a capture of its own: use a hifi-decode tool for it."
+    "VHS HiFi is a capture of its own: decode it in the HiFi-Decode window."
 )
 
 
@@ -484,6 +477,7 @@ class ProfileSelector(QWidget):
         super().__init__(parent)
         self._profiles: list[str] = []
         self._parts: dict[str, tuple[str, str, str]] = {}
+        self._only_format = ""
         self._current = ""
         self._updating = False
 
@@ -519,7 +513,23 @@ class ProfileSelector(QWidget):
         self.speed_combo.currentIndexChanged.connect(lambda _i: self._on_part_changed(2))
 
     def profiles(self) -> list[str]:
-        return list(self._profiles)
+        """The profiles on offer."""
+        return [name for name in self._profiles if self._parts[name] in self._offered()]
+
+    def set_only_format(self, fmt: str) -> None:
+        """Offer the profiles of one format alone, or with "" those of every
+        format. The system stays where that format has it."""
+        if fmt == self._only_format:
+            return
+        self._only_format = fmt
+        system, current, speed = self._parts.get(self._current, ("", "", ""))
+        self._select(system, fmt or current, speed)
+
+    def _offered(self) -> list[tuple[str, str, str]]:
+        parts = list(self._parts.values())
+        only = [part for part in parts if part[1] == self._only_format]
+        # A binary without profiles of that format leaves every profile on offer.
+        return only or parts
 
     def profile(self) -> str:
         return self._current
@@ -565,7 +575,7 @@ class ProfileSelector(QWidget):
         the first format/speed that exists when a choice is not available."""
         self._updating = True
         try:
-            parts = list(self._parts.values())
+            parts = self._offered()
             systems = decode_detect.ordered([p[0] for p in parts], decode_detect.SYSTEM_LABELS)
             system = self._fill(
                 self.system_combo, systems,
@@ -586,6 +596,7 @@ class ProfileSelector(QWidget):
                 self.speed_combo, speeds,
                 lambda k: decode_detect.speed_label(fmt, k), speed,
             )
+            self.format_combo.setEnabled(self.isEnabled() and len(formats) > 1)
             self.speed_combo.setEnabled(self.isEnabled() and len(speeds) > 1)
         finally:
             self._updating = False
@@ -598,6 +609,7 @@ class ProfileSelector(QWidget):
     def changeEvent(self, event) -> None:  # noqa: N802 (Qt override)
         super().changeEvent(event)
         if event.type() == QEvent.Type.EnabledChange:
+            self.format_combo.setEnabled(self.isEnabled() and self.format_combo.count() > 1)
             self.speed_combo.setEnabled(self.isEnabled() and self.speed_combo.count() > 1)
 
 
@@ -732,87 +744,6 @@ class DecodeLauncherWindow(QWidget):
         self.right_hand_hsync_check.setToolTip(
             "Also time each line from the rising edge of its sync pulse.\n"
             "Helps on captures of tape playback; off for clean sources."
-        )
-
-        # FM audio (hifi-decode) options; that tool shows them in the places
-        # of the video decode's options.
-        self.hifi_mode_combo = QComboBox()
-        for ui_label, _value in HIFI_AUDIO_MODE_OPTIONS:
-            self.hifi_mode_combo.addItem(ui_label)
-        self.hifi_mode_combo.setToolTip(
-            "What the output channels carry (--audio-mode). The format default is\n"
-            "stereo for VHS, S-VHS and Betamax, and L+R / L-R stereo for Video8 and Hi8.\n"
-            "The dual mono modes write _channel_1 and _channel_2 files."
-        )
-        self.hifi_rate_combo = QComboBox()
-        self.hifi_rate_combo.addItems(HIFI_AUDIO_RATES)
-        self.hifi_rate_combo.setCurrentText(HIFI_AUDIO_RATE_DEFAULT)
-        self.hifi_rate_combo.setToolTip("Output sample rate in Hz (--audio-rate). Betamax HiFi decodes at 48000 only.")
-        self.hifi_format_combo = QComboBox()
-        for ui_label, _value in HIFI_OUTPUT_FORMATS:
-            self.hifi_format_combo.addItem(ui_label)
-        self.hifi_format_combo.setToolTip("Container and sample format of the audio file.")
-        self.hifi_dropout_combo = QComboBox()
-        for ui_label, _value in HIFI_DROPOUT_OPTIONS:
-            self.hifi_dropout_combo.addItem(ui_label)
-        for combo, characters in (
-            (self.hifi_mode_combo, 10),
-            (self.hifi_rate_combo, 5),
-            (self.hifi_format_combo, 4),
-            (self.hifi_dropout_combo, 10),
-        ):
-            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-            combo.setMinimumContentsLength(characters)
-        self.hifi_dropout_combo.setToolTip(
-            "What happens where a carrier is lost (--dropout-compensation): fill from\n"
-            "the other channel and mute where both are lost, always mute, or nothing.\n"
-            "Video8 and Hi8 are always muted: a lost stereo carrier leaves mono."
-        )
-        self.hifi_spectral_nr_spin = QDoubleSpinBox()
-        self.hifi_spectral_nr_spin.setRange(0.00, 1.00)
-        self.hifi_spectral_nr_spin.setDecimals(2)
-        self.hifi_spectral_nr_spin.setSingleStep(0.05)
-        self.hifi_spectral_nr_spin.setValue(0.00)
-        self.hifi_spectral_nr_spin.setToolTip(
-            "Amount of broadband spectral noise reduction (--spectral-nr): 0 is off, 1 is full."
-        )
-        self.hifi_gain_spin = QDoubleSpinBox()
-        self.hifi_gain_spin.setRange(0.01, 100.00)
-        self.hifi_gain_spin.setDecimals(2)
-        self.hifi_gain_spin.setSingleStep(0.10)
-        self.hifi_gain_spin.setValue(1.00)
-        self.hifi_gain_spin.setToolTip("Factor on the output level (--gain). 1 leaves it as decoded.")
-        self.hifi_normalize_check = QCheckBox("Normalize")
-        self.hifi_normalize_check.setToolTip(
-            "Raise the finished audio so its peak sits at full scale (--normalize). It waits\n"
-            "in a temporary file beside the output until the peak is known."
-        )
-        self.hifi_bias_guess_check = QCheckBox("Measure carriers")
-        self.hifi_bias_guess_check.setToolTip(
-            "Measure the carrier frequencies over the first ten seconds and decode\n"
-            "around them (--bias-guess). For decks or recordings off the nominal carriers."
-        )
-        self.hifi_auto_fine_tune_check = QCheckBox("Auto fine tune")
-        self.hifi_auto_fine_tune_check.setToolTip(
-            "Centre the carrier filters on the carriers measured in every half second.\n"
-            "About twice the decoding time (--auto-fine-tune)."
-        )
-        self.hifi_head_switch_check = QCheckBox("Head-switch interpolation")
-        self.hifi_head_switch_check.setChecked(True)
-        self.hifi_head_switch_check.setToolTip(
-            "Remove the pulse each head switch leaves in the audio. Unticked passes\n"
-            "--no-head-switch-interpolation."
-        )
-        self.hifi_expander_check = QCheckBox("Expander")
-        self.hifi_expander_check.setChecked(True)
-        self.hifi_expander_check.setToolTip(
-            "Undo the recorder's 2:1 compression. Unticked passes --no-expander and\n"
-            "leaves the audio compressed."
-        )
-        self.hifi_deemphasis_check = QCheckBox("De-emphasis")
-        self.hifi_deemphasis_check.setChecked(True)
-        self.hifi_deemphasis_check.setToolTip(
-            "Undo the recorder's emphasis. Unticked passes --no-deemphasis."
         )
 
         self.decode_hifi_check = QCheckBox("Decode HiFi")
@@ -972,59 +903,27 @@ class DecodeLauncherWindow(QWidget):
                     row_layout.addWidget(part, 1)
             return row
 
-        # Each place holds the options that never apply together: one of the
-        # video decode for a tape profile (none beside the detect checkbox),
-        # in four places one for a CVBS profile, and last one of hifi-decode.
-        # All sit in the place at once, so it keeps its size and nothing moves
-        # when the tool or the profile changes.
+        # Four places hold an option of a tape profile and, in its stead for
+        # a CVBS profile, one of a CVBS capture. Both sit in the place at once,
+        # so it keeps its size and nothing moves when the profile changes.
         self.agc_gain_factor_row = labelled("AGC gain factor", self.agc_gain_factor_spin)
         self.option_stacks = []
-        for row, column, video_options, hifi_option in (
-            (8, 0, [self.include_chroma_check], labelled("Audio mode", self.hifi_mode_combo)),
-            (
-                8,
-                2,
-                [self.include_metadata_check],
-                labelled("Audio rate", self.hifi_rate_combo, self.hifi_format_combo),
-            ),
-            (
-                9,
-                2,
-                [labelled("IRE0 adjust", self.ire0_adjust_combo), self.no_auto_sync_check],
-                labelled("Dropouts", self.hifi_dropout_combo),
-            ),
-            (
-                10,
-                2,
-                [self.subdeemp_check, self.right_hand_hsync_check],
-                labelled("Spectral NR", self.hifi_spectral_nr_spin, "Gain", self.hifi_gain_spin),
-            ),
-            (
-                11,
-                0,
-                [self.chroma_track_phase_check, self.clamp_agc_check],
-                labelled(self.hifi_normalize_check, self.hifi_head_switch_check),
-            ),
-            (
-                11,
-                2,
-                [labelled("FM audio notch Q", self.fm_notch_combo), self.agc_gain_factor_row],
-                labelled(self.hifi_bias_guess_check, self.hifi_auto_fine_tune_check),
-            ),
-            (
-                12,
-                2,
-                [self.decode_hifi_check],
-                labelled(self.hifi_expander_check, self.hifi_deemphasis_check),
-            ),
+        for row, column, tape_option, cvbs_option in (
+            (9, 2, labelled("IRE0 adjust", self.ire0_adjust_combo), self.no_auto_sync_check),
+            (10, 2, self.subdeemp_check, self.right_hand_hsync_check),
+            (11, 0, self.chroma_track_phase_check, self.clamp_agc_check),
+            (11, 2, labelled("FM audio notch Q", self.fm_notch_combo), self.agc_gain_factor_row),
         ):
             stack = QStackedWidget()
-            for option in (*video_options, hifi_option):
-                stack.addWidget(option)
+            stack.addWidget(tape_option)
+            stack.addWidget(cvbs_option)
             stack.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
             launch_layout.addWidget(stack, row, column, 1, 2)
             self.option_stacks.append(stack)
 
+        launch_layout.addWidget(self.include_chroma_check, 8, 0, 1, 2)
+        launch_layout.addWidget(self.include_metadata_check, 8, 2, 1, 2)
+        launch_layout.addWidget(self.decode_hifi_check, 12, 2, 1, 2)
         launch_layout.addWidget(self.overwrite_check, 9, 0, 1, 2)
         launch_layout.addWidget(self.debug_check, 10, 0, 1, 2)
         launch_layout.addWidget(self.detect_from_name_check, 12, 0, 1, 2)
@@ -1169,24 +1068,6 @@ class DecodeLauncherWindow(QWidget):
         self.agc_gain_factor_spin.valueChanged.connect(self._refresh_tool_state)
         self.no_auto_sync_check.toggled.connect(self._refresh_tool_state)
         self.right_hand_hsync_check.toggled.connect(self._refresh_tool_state)
-        for combo in (
-            self.hifi_mode_combo,
-            self.hifi_rate_combo,
-            self.hifi_format_combo,
-            self.hifi_dropout_combo,
-        ):
-            combo.currentIndexChanged.connect(self._refresh_tool_state)
-        for spin in (self.hifi_spectral_nr_spin, self.hifi_gain_spin):
-            spin.valueChanged.connect(self._refresh_tool_state)
-        for check in (
-            self.hifi_normalize_check,
-            self.hifi_bias_guess_check,
-            self.hifi_auto_fine_tune_check,
-            self.hifi_head_switch_check,
-            self.hifi_expander_check,
-            self.hifi_deemphasis_check,
-        ):
-            check.toggled.connect(self._refresh_tool_state)
         self.extra_args_edit.textChanged.connect(self._refresh_tool_state)
 
         self.refresh_profiles_button.clicked.connect(self._refresh_profiles)
@@ -1211,7 +1092,7 @@ class DecodeLauncherWindow(QWidget):
         return self._tools[self.tool_combo.currentIndex()]
 
     def _is_decode_tool(self) -> bool:
-        return self._selected_tool().subcommand == "decode"
+        return self._selected_tool().decodes_video
 
     def _refresh_profiles(self) -> None:
         current = self.profile_selector.profile() or DEFAULT_PROFILE
@@ -1256,11 +1137,9 @@ class DecodeLauncherWindow(QWidget):
 
     def _refresh_tool_state(self) -> None:
         tool = self._selected_tool()
-        decode_selected = tool.subcommand == "decode"
-        hifi_selected = tool.subcommand == "hifi-decode"
-        # The guided tools share the capture, profile and output fields.
-        guided = decode_selected or hifi_selected
-        params_selected = guided and self.use_params_file_check.isChecked()
+        decode_selected = tool.decodes_video
+        self.profile_selector.set_only_format(tool.format)
+        params_selected = decode_selected and self.use_params_file_check.isChecked()
         composite = decode_selected and self._profile_composite is True
         baseband = decode_selected and self._profile_baseband is True
 
@@ -1279,7 +1158,7 @@ class DecodeLauncherWindow(QWidget):
             self.use_params_file_check,
             self.detect_from_name_check,
         ):
-            widget.setEnabled(guided)
+            widget.setEnabled(decode_selected)
         if tool.subcommand == HIFI_WINDOW_TOOL:
             # The window takes the capture and sets everything else itself.
             self.input_edit.setEnabled(True)
@@ -1292,13 +1171,8 @@ class DecodeLauncherWindow(QWidget):
         # A baseband CVBS capture is no FM recording: the level adjustment is
         # its auto sync, and it has no FM audio carriers, colour-under track
         # phase or emphasis. The CVBS options take those options' places.
-        # hifi-decode's options, the last page of every place, take them all.
         for stack in self.option_stacks:
-            hifi_page = stack.count() - 1
-            if hifi_selected:
-                stack.setCurrentIndex(hifi_page)
-            else:
-                stack.setCurrentIndex(1 if baseband and hifi_page == 2 else 0)
+            stack.setCurrentIndex(1 if baseband else 0)
         for widget in (
             self.ire0_adjust_combo,
             self.fm_notch_combo,
@@ -1515,8 +1389,8 @@ class DecodeLauncherWindow(QWidget):
         metadata = f"{base}.tbc.json"
         return luma, chroma, metadata
 
-    def _build_decode_args(self, *, strict: bool) -> list[str]:
-        args = ["decode"]
+    def _build_decode_args(self, subcommand: str, *, strict: bool) -> list[str]:
+        args = [subcommand]
         input_path = self.input_edit.text().strip()
         output_base = self.output_edit.text().strip()
         luma_out, chroma_out, metadata_out = self._derive_output_paths(output_base)
@@ -1603,110 +1477,13 @@ class DecodeLauncherWindow(QWidget):
         return args
 
     def _derive_hifi_output(self, output_base: str) -> str:
-        """The audio file for an output base: the base with the chosen
-        container's extension. A base that is not already an audio file name
-        gains "_audio", so the default base, the capture's own name, does not
-        name the capture."""
+        """The HiFi Decoder tab's audio file for an output base. A base that
+        names an audio file is that file; any other gains "_audio.flac", so
+        the default base, the capture's own name, does not name the capture."""
         output_base = output_base.strip()
-        if not output_base:
-            return ""
-        extension = HIFI_OUTPUT_FORMATS[self.hifi_format_combo.currentIndex()][1]
-        for suffix in HIFI_AUDIO_SUFFIXES:
-            if output_base.lower().endswith(suffix):
-                return f"{output_base[: -len(suffix)]}.{extension}"
-        return f"{output_base}_audio.{extension}"
-
-    def _build_hifi_args(self, *, strict: bool) -> list[str]:
-        args = ["hifi-decode"]
-        input_path = self.input_edit.text().strip()
-        output_path = self._derive_hifi_output(self.output_edit.text())
-
-        if strict:
-            if not input_path:
-                raise RuntimeError("Select an input file.")
-            if not output_path:
-                raise RuntimeError("Select an output base path.")
-            if os.path.abspath(os.path.expanduser(input_path)) == os.path.abspath(
-                os.path.expanduser(output_path)
-            ):
-                raise RuntimeError("The audio output would overwrite the input file. Change the output base.")
-            if self._profile_fm_audio == "":
-                raise RuntimeError(
-                    "The selected profile has no FM audio that hifi-decode decodes.\n"
-                    "VHS, S-VHS, Video8, Hi8 and Betamax HiFi profiles do.\n"
-                    "For a SuperBeta HiFi tape pick Betamax (β) with HiFi: its audio carriers are the same."
-                )
-            if self._profile_fm_audio == "beta_hifi":
-                if self.hifi_rate_combo.currentText().strip() != HIFI_AUDIO_RATE_DEFAULT:
-                    raise RuntimeError("Betamax HiFi decodes at 48000 Hz only. Set the audio rate to 48000.")
-                if self.hifi_bias_guess_check.isChecked() or self.hifi_auto_fine_tune_check.isChecked():
-                    raise RuntimeError(
-                        "Measure carriers and Auto fine tune do not apply to Betamax HiFi,\n"
-                        "whose channels have a carrier per head. Untick them."
-                    )
-
-        profile = self.profile_selector.profile()
-        if strict and not profile:
-            raise RuntimeError("Select a profile.")
-        if profile:
-            args += ["--profile", profile]
-        if self.use_params_file_check.isChecked():
-            params_file = self.params_file_edit.text().strip()
-            if strict and not params_file:
-                raise RuntimeError("Select a params JSON file or untick Use params JSON file.")
-            if params_file:
-                args += ["--params-file", params_file]
-
-        frequency = self.frequency_edit.text().strip()
-        if frequency:
-            args += ["--frequency", frequency]
-        input_format = self.input_format_combo.currentText().strip()
-        if input_format:
-            args += ["--input-format", input_format]
-        args += ["--threads", str(max(1, self.threads_spin.value()))]
-
-        mode = HIFI_AUDIO_MODE_OPTIONS[self.hifi_mode_combo.currentIndex()][1]
-        if mode:
-            args += ["--audio-mode", mode]
-        rate = self.hifi_rate_combo.currentText().strip()
-        if rate and rate != HIFI_AUDIO_RATE_DEFAULT:
-            args += ["--audio-rate", rate]
-        dropout = HIFI_DROPOUT_OPTIONS[self.hifi_dropout_combo.currentIndex()][1]
-        if dropout != HIFI_DROPOUT_OPTIONS[0][1]:
-            args += ["--dropout-compensation", dropout]
-        spectral_nr = self.hifi_spectral_nr_spin.value()
-        if spectral_nr > 1e-9:
-            args += ["--spectral-nr", f"{spectral_nr:.2f}"]
-        gain = self.hifi_gain_spin.value()
-        if abs(gain - 1.0) > 1e-9:
-            args += ["--gain", f"{gain:.2f}"]
-        if self.hifi_normalize_check.isChecked():
-            args.append("--normalize")
-        if self.hifi_bias_guess_check.isChecked():
-            args.append("--bias-guess")
-        if self.hifi_auto_fine_tune_check.isChecked():
-            args.append("--auto-fine-tune")
-        if not self.hifi_head_switch_check.isChecked():
-            args.append("--no-head-switch-interpolation")
-        if not self.hifi_expander_check.isChecked():
-            args.append("--no-expander")
-        if not self.hifi_deemphasis_check.isChecked():
-            args.append("--no-deemphasis")
-
-        if self.overwrite_check.isChecked():
-            args.append("--overwrite")
-        if self.debug_check.isChecked():
-            args.append("--debug")
-
-        extra = self.extra_args_edit.text().strip()
-        if extra:
-            args += _split_user_args(extra, strict=strict)
-
-        if input_path:
-            args.append(input_path)
-        if output_path:
-            args.append(output_path)
-        return args
+        if not output_base or output_base.lower().endswith(HIFI_AUDIO_SUFFIXES):
+            return output_base
+        return f"{output_base}_audio.flac"
 
     def _selected_microarch_level(self) -> str:
         """Return the normalized level for the currently-selected combo entry,
@@ -1718,13 +1495,9 @@ class DecodeLauncherWindow(QWidget):
 
     def _build_command(self, tool: ToolSpec, *, strict: bool) -> list[str]:
         level = self._selected_microarch_level()
-        if tool.subcommand == "decode":
+        if tool.decodes_video:
             return build_tape_decode_command(
-                self._build_decode_args(strict=strict), level=level
-            )
-        if tool.subcommand == "hifi-decode":
-            return build_tape_decode_command(
-                self._build_hifi_args(strict=strict), level=level
+                self._build_decode_args(tool.subcommand, strict=strict), level=level
             )
 
         extra = self.extra_args_edit.text().strip()
@@ -1775,7 +1548,7 @@ class DecodeLauncherWindow(QWidget):
                 target_dir = microarch_target_dir(level)
                 if target_dir:
                     suffix_parts.append(f"CARGO_TARGET_DIR={target_dir}")
-            if tool.subcommand == "decode" and self._hifi_starts_with_video():
+            if tool.decodes_video and self._hifi_starts_with_video():
                 suffix_parts.append("also starts the HiFi Decoder tab")
             preview = joined
             if suffix_parts:
@@ -2338,7 +2111,7 @@ class DecodeLauncherWindow(QWidget):
 
         # A video decode's field count is read from its metadata file.
         metadata_file = None
-        if tool.subcommand == "decode" and "--metadata-out" in command:
+        if tool.decodes_video and "--metadata-out" in command:
             metadata_file = working_directory / command[command.index("--metadata-out") + 1]
         self._progress = DecodeProgress(metadata_file)
         self.tabs.setCurrentWidget(self.log_panel)

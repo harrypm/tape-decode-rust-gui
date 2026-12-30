@@ -4,10 +4,11 @@
 Opens the launcher off-screen, records the on-window geometry of every
 visible widget, drives the selections that change labels and choices (profile
 parts, a composite profile, file-name detection, thread count, the profile
-params JSON path, the hifi-decode tool and its options) and reports any widget
-whose position or size changed. Also checks the command the hifi-decode tool
-builds from the form, and what it refuses for Betamax HiFi. Exits 1 if
-anything moved or a command is wrong.
+params JSON path, the HiFi-Decode window and cvbs-decode tools) and reports
+any widget whose position or size changed. Also checks the Tool list, that
+the cvbs-decode tool offers the CVBS profiles alone and builds a cvbs-decode
+command from the form, and that the binary the launcher runs has that
+command. Exits 1 if anything moved or a command is wrong.
 
 It then checks Decode HiFi: offered for the formats that record their FM
 audio with the video, it adds the HiFi decoder tab on the form's capture, and
@@ -139,24 +140,8 @@ steps = [
     ("params JSON ticked", lambda: window.use_params_file_check.setChecked(True)),
     ("params JSON unticked", lambda: window.use_params_file_check.setChecked(False)),
     ("HiFi-Decode window tool", lambda: pick_tool(decode_launcher.HIFI_WINDOW_TOOL)),
-    ("hifi-decode tool", lambda: pick_tool("hifi-decode")),
-    (
-        "HiFi options",
-        lambda: (
-            pick(window.hifi_mode_combo, "Dual Mono (L) (R)"),
-            pick(window.hifi_rate_combo, "96000"),
-            pick(window.hifi_format_combo, "WAV 16-bit"),
-            pick(window.hifi_dropout_combo, "Mute"),
-            window.hifi_spectral_nr_spin.setValue(0.5),
-            window.hifi_gain_spin.setValue(2.0),
-            window.hifi_normalize_check.setChecked(True),
-            window.hifi_bias_guess_check.setChecked(True),
-            window.hifi_auto_fine_tune_check.setChecked(True),
-            window.hifi_head_switch_check.setChecked(False),
-            window.hifi_expander_check.setChecked(False),
-            window.hifi_deemphasis_check.setChecked(False),
-        ),
-    ),
+    ("cvbs-decode tool", lambda: pick_tool("cvbs-decode")),
+    ("cvbs-decode, system PAL", lambda: pick(selector.system_combo, "PAL")),
 ]
 
 moved_total = 0
@@ -176,58 +161,83 @@ for label, action in steps:
 
 print("OK: nothing moved" if moved_total == 0 else f"FAIL: {moved_total} widget moves")
 
-# The form as the steps left it, as a hifi-decode command.
-expected = [
-    "hifi-decode",
-    "--profile", "NTSC_VHS",
-    "--frequency", "20",
-    "--input-format", "u8",
-    "--threads", "4",
-    "--audio-mode", "dual-mono",
-    "--audio-rate", "96000",
-    "--dropout-compensation", "mute",
-    "--spectral-nr", "0.50",
-    "--gain", "2.00",
-    "--normalize",
-    "--bias-guess",
-    "--auto-fine-tune",
-    "--no-head-switch-interpolation",
-    "--no-expander",
-    "--no-deemphasis",
-    "/x/Video_RF_VHS_SP_NTSC_20msps_12_bit.u8",
-    str(Path("/x/Video_RF_VHS_SP_NTSC_20msps_12_bit_audio.wav")),
-]
-built = window._build_hifi_args(strict=True)
-command_ok = built == expected
-print("OK: hifi-decode command" if command_ok else f"FAIL: hifi-decode command is {built}")
+# The Tool list: no hifi-decode from the form, and no word of where the output goes.
+labels = [window.tool_combo.itemText(index) for index in range(window.tool_combo.count())]
+tools_ok = labels == [
+    "tape-decode decode (guided)",
+    "tape-decode cvbs-decode (guided)",
+    "tape-decode hifi-decode (HiFi-Decode window)",
+    "tape-decode list-profiles",
+    "tape-decode compare",
+    "tape-decode write-profile",
+] and not hasattr(window, "hifi_mode_combo")
+print("OK: Tool list" if tools_ok else f"FAIL: Tool list is {labels}")
 
+# The form as the steps left it, as a cvbs-decode command: the CVBS profile of
+# the system, the CVBS options, none of an FM recording's.
+cvbs_systems = sorted(
+    {decode_launcher.decode_detect.split_profile_name(name)[0] for name in selector.profiles()}
+)
+built = window._build_command(window._selected_tool(), strict=True)
+at = built.index("cvbs-decode") if "cvbs-decode" in built else -1
+command_ok = (
+    at >= 0
+    and "decode" not in built[:at]
+    and built[at + 1 : at + 3] == ["--luma-out", str(Path("/x/Video_RF_VHS_SP_NTSC_20msps_12_bit.tbc"))]
+    and built[built.index("--profile") + 1] == "PAL_CVBS"
+    and built[built.index("--frequency") + 1] == "20"
+    and built[built.index("--mt-threads") + 1] == "4"
+    and "--clamp-agc" in built
+    and not {"--chroma-out", "--ire0-adjust", "--fm-audio-notch", "--subdeemp", "--detect-chroma-track-phase"}
+    & set(built)
+    and built[-1] == "/x/Video_RF_VHS_SP_NTSC_20msps_12_bit.u8"
+)
+print("OK: cvbs-decode command" if command_ok else f"FAIL: cvbs-decode command is {built}")
 
-def refused() -> bool:
-    try:
-        window._build_hifi_args(strict=True)
-    except RuntimeError:
-        return True
-    return False
-
-
-# Betamax HiFi is refused at another audio rate and with the carriers measured
-# or fine tuned, and built once those are left alone.
-window.input_edit.setText("/x/NTSC_Betamax_HiFi_Tape_01_40msps.flac")
+# The tool offers the CVBS profiles alone: one format, not to be changed, the
+# systems that have one, and a file name sets the system and no other format.
+formats = [selector.format_combo.itemText(index) for index in range(selector.format_combo.count())]
+only_ok = (
+    formats == ["Composite Video (CVBS)"]
+    and not selector.format_combo.isEnabled()
+    and selector.system_combo.count() == len(cvbs_systems) >= 2
+    and all(name.endswith("_CVBS") for name in selector.profiles())
+    and window.clamp_agc_check.isVisible()
+    and window.clamp_agc_check.isEnabled()
+    and not window.subdeemp_check.isVisible()
+    and not window.decode_hifi_check.isEnabled()
+)
+window.input_edit.setText("/x/NTSC_VHS_SP_Tape_07_40msps.flac")
 pump(2.0)
-beta_ok = selector.profile() == "NTSC_BETAMAX_HIFI" and refused()
-pick(window.hifi_rate_combo, "48000")
-beta_ok = beta_ok and refused()
-window.hifi_bias_guess_check.setChecked(False)
-window.hifi_auto_fine_tune_check.setChecked(False)
-built = [] if refused() else window._build_hifi_args(strict=True)
-beta_ok = beta_ok and built[:3] == ["hifi-decode", "--profile", "NTSC_BETAMAX_HIFI"] and "--audio-rate" not in built
-print("OK: Betamax HiFi command" if beta_ok else f"FAIL: Betamax HiFi command is {built}")
+only_ok = only_ok and selector.profile() == "NTSC_CVBS"
+print("OK: cvbs-decode offers the CVBS profiles alone" if only_ok else f"FAIL: cvbs-decode profiles ({formats}, {selector.profile()}, {cvbs_systems})")
 
+# The binary the launcher runs has the command.
+asked = subprocess.run(
+    decode_launcher.build_tape_decode_command(["cvbs-decode", "--help"]),
+    capture_output=True,
+    text=True,
+    env=decode_launcher.child_environment({}),
+)
+binary_ok = asked.returncode == 0 and "CVBS" in asked.stdout
+print("OK: tape-decode has cvbs-decode" if binary_ok else f"FAIL: tape-decode cvbs-decode --help ({asked.returncode}, {asked.stderr.strip()[-200:]!r})")
+
+# The decode tool offers every format again, the profile kept, and takes the
+# tape options back once another format is chosen.
 pick_tool("decode")
-pump(0.5)
-shown = [widget.isVisible() for widget in (window.hifi_mode_combo, window.hifi_normalize_check)]
-tool_ok = not any(shown)
-print("OK: HiFi options hidden for decode" if tool_ok else "FAIL: HiFi options shown for decode")
+pump(2.0)
+plain = window._build_command(window._selected_tool(), strict=True)
+tool_ok = (
+    selector.profile() == "NTSC_CVBS"
+    and selector.format_combo.isEnabled()
+    and selector.format_combo.count() > 5
+    and "decode" in plain
+    and "cvbs-decode" not in plain
+)
+pick(selector.format_combo, "VHS")
+pump(2.0)
+tool_ok = tool_ok and selector.profile() == "NTSC_VHS" and window.subdeemp_check.isVisible()
+print("OK: decode offers every format again" if tool_ok else f"FAIL: decode after cvbs-decode ({selector.profile()})")
 
 # The HiFi-Decode window tool opens one window, with the form's capture.
 pick_tool(decode_launcher.HIFI_WINDOW_TOOL)
@@ -254,7 +264,6 @@ if opened is not None:
 import decode_hifi_gui  # noqa: E402
 
 pick_tool("decode")
-pick(window.hifi_format_combo, "FLAC 24-bit")
 window.input_edit.setText("/x/VHS_NTSC_SP_Tape_03_40msps.flac")
 pump(2.0)
 offered = not window.decode_hifi_check.isEnabled()
@@ -965,7 +974,7 @@ log_ok = (
 window.close()
 sys.exit(
     0
-    if moved_total == 0 and command_ok and beta_ok and tool_ok and window_ok
+    if moved_total == 0 and tools_ok and command_ok and only_ok and binary_ok and tool_ok and window_ok
     and offered and tab_ok and bare_ok and window_set_ok and whole_ok and help_ok
     and launch_ok and follows and decode_ok and log_ok
     else 1

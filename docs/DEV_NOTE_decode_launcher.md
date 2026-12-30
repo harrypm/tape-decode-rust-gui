@@ -104,8 +104,8 @@ The form must not move while it is used. The rules that keep it still:
   checkbox's tooltip while it is forced off.
 - Alternatives share one slot through a `QStackedWidget` with a fixed vertical
   policy instead of hiding and showing rows (blank ⇄ params JSON path,
-  blank ⇄ Params JSON… button, and the options of a tape profile, a CVBS
-  profile and `hifi-decode` in `option_stacks`).
+  blank ⇄ Params JSON… button, and the options of a tape profile and of a
+  CVBS profile in `option_stacks`).
 - The profile selector has no captions: the three dropdowns (tooltips name
   them) and the resolved profile name share one row; captions beside the
   boxes would push the minimum window width past 1000 px. System and Speed
@@ -122,8 +122,9 @@ QT_QPA_PLATFORM=offscreen python3 scripts/dev/check_launcher_layout.py
 ```
 
 It drives the selections that change labels and choices and fails if any
-widget's position or size changes. It also builds a `hifi-decode` command
-from the form and compares it with the expected arguments.
+widget's position or size changes. It also checks the Tool list, the
+`cvbs-decode` command built from the form, the profiles that tool offers,
+and that the binary the launcher runs has the command.
 
 ## Text is drawn whole (no clipping)
 
@@ -156,33 +157,37 @@ text cuts its end.
 `decode_update.REPO`, and the tbc-tools wiki. The URL is the entry's
 tooltip.
 
-## hifi-decode tool
+## Tools
 
-`tape-decode hifi-decode (guided)` is a second guided `ToolSpec`. It shares
-the capture, profile, params JSON, frequency, input format, thread, overwrite
-and debug fields with the video decode (`guided` in `_refresh_tool_state`)
-and has options of its own: the last page of every place in
-`option_stacks`, whose earlier pages hold the video decode's options (a
-tape page and, in four places, a CVBS page; Decode HiFi beside the detect
-checkbox). `_refresh_tool_state` turns every place to the page of the
-selected tool and profile. The HiFi captions carry no flags (the tooltips
-name them) and the HiFi dropdowns have a short minimum contents length,
-which keeps the form's minimum width at the video form's.
+`TOOLS` is the Tool dropdown: a `ToolSpec` each, with the subcommand of
+`tape-decode` it runs.
 
-`_build_hifi_args` builds the command:
-
-- The output is the output base with `_audio` and the chosen container's
-  extension (`_derive_hifi_output`), so the default base, the capture's name
-  without its extension, never names the capture itself. A base that already
-  ends in `.flac` or `.wav` only has its extension set.
-- Only options that differ from the `hifi-decode` defaults are passed.
-  Threads 0 (serial for the video decode) is passed as 1.
+- `decode` and `cvbs-decode` build their command from the form
+  (`ToolSpec.decodes_video`, `_build_decode_args`). `cvbs-decode` is the
+  binary's `decode` for the CVBS profiles alone: the same arguments, and a
+  profile of an RF recording refused. Its `ToolSpec.format` is `CVBS_FORMAT`,
+  which `ProfileSelector.set_only_format` takes: the selector then offers the
+  profiles of that format alone (`profiles()`, the systems that have one),
+  the Format dropdown holds the one entry and is disabled, and file-name
+  detection, which picks among `profiles()`, sets the system and no other
+  format. A binary without CVBS profiles leaves every profile on offer. The
+  decode tool offers every format, CVBS among them.
+- Four places of the form hold an option of a tape profile and, in its stead
+  for a CVBS profile, one of a CVBS capture (`option_stacks`, two pages
+  each). `_refresh_tool_state` turns them by the profile, not by the tool.
+- `hifi-decode (HiFi-Decode window)` runs no command (next section).
+- `list-profiles`, `compare` and `write-profile` run with the Extra
+  arguments alone. Every command's output is on the Log tab; the names say
+  nothing of it.
+- There is no `hifi-decode` from the form: the HiFi Decoder tab decodes the
+  FM audio a capture holds with its video, the HiFi-Decode window any
+  capture. `_derive_hifi_output` names the tab's audio file: an output base
+  that names an audio file (`.flac`, `.wav`) is that file, any other gains
+  `_audio.flac`, so the default base, the capture's name without its
+  extension, never names the capture itself.
 - `decode_runtime.flattened_fm_audio_system` reads the profile's
   `fm_audio_channels.system` from the flattened profile the composite check
-  already fetches. A profile without FM audio that `hifi-decode` decodes is
-  refused when launching, not in the preview. So is a `beta_hifi` profile
-  with an audio rate other than 48000, or with Measure carriers or Auto fine
-  tune ticked: `hifi-decode` refuses those for Betamax HiFi.
+  already fetches; Decode HiFi is offered by it.
 
 ## HiFi-Decode window
 
@@ -408,7 +413,7 @@ python3 scripts/dev/render_launcher_screenshots.py --version 4.3.0
 It renders off-screen in the launcher's own dark theme (needs a built
 `tape-decode` for the profile list), and paints the open Format dropdown and
 Update menu onto the window image; the fourth image is the form with the
-`hifi-decode` tool selected, the fifth the HiFi-Decode window, the sixth the
+`cvbs-decode` tool selected, the fifth the HiFi-Decode window, the sixth the
 HiFi decoder tab of a Hi8 capture, the seventh the Log tab after a
 `list-profiles` run. Re-run it after a visible form change and attach the
 images to the release.

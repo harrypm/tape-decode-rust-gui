@@ -14,7 +14,8 @@ passthrough). Proves the PyInstaller bundle is self-contained:
    sets), and programs the launcher starts get an environment with no trace
    of the bundle.
 3. The bundled Rust `tape-decode` binary resolves and runs `list-profiles`,
-   proving the decoder binary is packaged and executable.
+   proving the decoder binary is packaged and executable, and has the
+   `cvbs-decode` command the Tool list runs.
 4. CVBS single-output profile detection works through the bundled binary
    (`write-profile --out -`): CVBS format profiles (SMPTE Type C,
    Quadruplex, and the direct-composite SECAM variants -- single combined
@@ -113,6 +114,20 @@ def run_selftest() -> int:
         profiles = list_profiles(timeout_seconds=30)
         if not profiles:
             failures.append("tape-decode list-profiles returned no profiles")
+        import subprocess
+
+        from decode_runtime import build_tape_decode_command
+
+        asked = subprocess.run(
+            build_tape_decode_command(["cvbs-decode", "--help"]),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+            env=child_environment(),
+        )
+        if asked.returncode != 0:
+            failures.append(f"tape-decode has no cvbs-decode command: {asked.stderr.strip()[-200:]}")
     except Exception as exc:  # noqa: BLE001
         failures.append(f"tape-decode binary: {exc}")
 
