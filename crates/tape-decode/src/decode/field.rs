@@ -103,6 +103,63 @@ fn round_ties_even_to_isize(value: f64) -> isize {
     value.round_ties_even() as isize
 }
 
+/// A line's own sync pulse is taken for one when its depth, back porch to
+/// sync tip, is within this fraction of the field's on either side.
+const OWN_LEVEL_DEPTH_TOLERANCE: f32 = 0.4;
+
+/// The start of a baseband (CVBS) line at its own levels: where the sync
+/// pulse's falling edge crosses the level midway between the line's own
+/// back porch and its own sync tip, both read behind `detected_start`, the
+/// pulse detector's place for the line, then once more behind the crossing.
+///
+/// An AC-coupled capture's level drifts down the field with the picture's
+/// content, tens of IRE on a test card. A line that far from the field's
+/// levels fails the crossing at the field's threshold though its pulse is
+/// whole. `None` unless the pulse has a sync pulse's depth (`sync_depth`,
+/// the field's) and the crossing is within a microsecond of the detected
+/// start.
+fn line_start_at_own_levels(
+    demod_05: &[f32],
+    detected_start: f64,
+    one_usec_samples: f64,
+    back_porch_samples: (f64, f64),
+    sync_depth: f32,
+) -> Option<f64> {
+    let crossing_behind = |anchor: f64| -> Option<f64> {
+        let porch_level = median_slice(signed_bounds_slice(
+            demod_05,
+            round_ties_even_to_isize(anchor + back_porch_samples.0),
+            round_ties_even_to_isize(anchor + back_porch_samples.1),
+        ))?;
+        let sync_level = median_slice(signed_bounds_slice(
+            demod_05,
+            round_ties_even_to_isize(anchor + one_usec_samples),
+            round_ties_even_to_isize(anchor + (one_usec_samples * 2.5)),
+        ))?;
+        let depth = (porch_level - sync_level) * sync_depth.signum();
+        let tolerance = sync_depth.abs() * OWN_LEVEL_DEPTH_TOLERANCE;
+        // Levels that are not numbers fail the comparison with the rest.
+        let is_sync_pulse = (depth - sync_depth.abs()).abs() <= tolerance;
+        if !is_sync_pulse {
+            return None;
+        }
+        let search_start = round_ties_even_to_isize(detected_start - one_usec_samples);
+        if search_start < 1 || search_start as usize >= demod_05.len() {
+            return None;
+        }
+        let crossing = calczc_do(
+            demod_05,
+            search_start,
+            (porch_level + sync_level) / 2.0,
+            round_ties_even_to_isize(one_usec_samples * 2.0),
+            0,
+        );
+        (!crossing.is_nan() && (crossing - detected_start).abs() < one_usec_samples)
+            .then_some(crossing)
+    };
+    crossing_behind(detected_start).and_then(crossing_behind)
+}
+
 fn refine_linelocs_hsync(
     spec: &DecoderSpec,
     initial_linelocs: &[f64],
@@ -258,6 +315,20 @@ fn refine_linelocs_hsync(
 
         if linebad[i] != 0 {
             linelocs_refined[i] = initial_linelocs[i];
+            // A baseband capture's line off the field's levels, refined at
+            // its own.
+            if spec.baseband.is_some() {
+                if let Some(start) = line_start_at_own_levels(
+                    demod_05,
+                    initial_linelocs[i],
+                    one_usec_samples,
+                    back_porch_samples,
+                    levels.iretohz(0.0) - levels.iretohz(spec.sys_vsync_ire),
+                ) {
+                    linelocs_refined[i] = start;
+                    linebad[i] = 0;
+                }
+            }
         }
 
         if let Some(from_right) = refined_from_right {
@@ -1244,5 +1315,77 @@ pub(crate) fn predecode_field_from_rawdecode(
     DecodeFieldResult {
         field: pending_field,
         offset,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ONE_USEC: f64 = 40.0;
+    const BACK_PORCH: (f64, f64) = (5.7 * ONE_USEC, 10.2 * ONE_USEC);
+    const SYNC_DEPTH: f32 = 43.0;
+
+    /// A line of 64 us at 40 samples per microsecond in IRE: front porch,
+    /// a 4.7 us sync pulse whose edges take `edge` samples and are half way
+    /// at `start` and 4.7 us on, back porch, then picture at 50 IRE; all of
+    /// it `offset` IRE off the nominal levels.
+    fn line(start: f64, edge: f64, offset: f32, pulse_depth: f32) -> Vec<f32> {
+        let ramp = |position: f64, at: f64| ((position - at) / edge + 0.5).clamp(0.0, 1.0) as f32;
+        (0..2560)
+            .map(|index| {
+                let position = f64::from(index);
+                let pulse = ramp(position, start) - ramp(position, start + 4.7 * ONE_USEC);
+                let picture = 50.0 * ramp(position, start + 10.5 * ONE_USEC);
+                offset + picture - pulse_depth * pulse
+            })
+            .collect()
+    }
+
+    #[test]
+    fn own_levels_find_the_start_of_a_line_off_the_fields_levels() {
+        for offset in [-35.0f32, -20.0, 0.0, 15.0, 30.0] {
+            for detected_error in [-12.0, -3.0, 0.0, 5.0, 14.0] {
+                let data = line(400.3, 28.0, offset, SYNC_DEPTH);
+                let start = line_start_at_own_levels(
+                    &data,
+                    400.3 + detected_error,
+                    ONE_USEC,
+                    BACK_PORCH,
+                    SYNC_DEPTH,
+                )
+                .expect("the pulse is whole");
+                assert!(
+                    (start - 400.3).abs() < 0.01,
+                    "offset {offset}, detected {detected_error} off: start {start}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn own_levels_refuse_what_is_no_sync_pulse() {
+        // too shallow, too deep, and a broad pulse whose "back porch" is still sync tip
+        for depth in [20.0f32, 70.0] {
+            let data = line(400.0, 28.0, -20.0, depth);
+            assert_eq!(
+                line_start_at_own_levels(&data, 400.0, ONE_USEC, BACK_PORCH, SYNC_DEPTH),
+                None,
+                "depth {depth}"
+            );
+        }
+        let broad: Vec<f32> = (0..2560)
+            .map(|index| if (400..1500).contains(&index) { -43.0 } else { 0.0 })
+            .collect();
+        assert_eq!(
+            line_start_at_own_levels(&broad, 400.0, ONE_USEC, BACK_PORCH, SYNC_DEPTH),
+            None
+        );
+        // the detected start a line's worth off the pulse
+        let data = line(400.0, 28.0, -20.0, SYNC_DEPTH);
+        assert_eq!(
+            line_start_at_own_levels(&data, 520.0, ONE_USEC, BACK_PORCH, SYNC_DEPTH),
+            None
+        );
     }
 }
