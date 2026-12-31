@@ -1053,6 +1053,11 @@
         "is_composite_color": false,
         "chroma_offset": 0.0,
         "color_under_carrier": 4328125.0,
+        "boost_bpf": {
+          "high": 14000000.0,
+          "low": 10000000.0,
+          "mult": 0.0
+        },
         "video_bpf": {
           "high": 12000000.0,
           "low": 1500000.0,

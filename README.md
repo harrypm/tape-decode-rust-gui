@@ -744,6 +744,21 @@ tape-decode decode \
 
 Colour is decoded downstream from that single combined `.tbc` (e.g. `tbc-chroma-decoder --input-json decoded.tbc.json decoded.tbc`).
 
+**SECAM on Quadruplex: colour fringes and the RF high boost**
+
+On Quadruplex SECAM tapes the upper colour sideband of the FM signal (around 12 MHz) can come off the tape several dB weaker than the lower one (9 dB on the samples measured). The colour subcarrier then changes level and phase with the brightness, so every brightness edge kicks the colour: green and red fringes at the edges of bright objects, colour on black-and-white edges. `SECAM_QUADRUPLEX` puts its RF high-boost band on 10-14 MHz, where that sideband sits, with no boost by default. `--high-boost 3` to `--high-boost 5` restores the balance and cuts the false colour at edges by a third to two thirds, at the cost of some 10-20 % more colour noise and, on some tapes, a few more streaks; choose it per tape. In the launcher it goes in Extra arguments.
+
+```bash
+tape-decode decode \
+  --luma-out decoded.tbc \
+  --metadata-out decoded.tbc.json \
+  --profile SECAM_QUADRUPLEX \
+  --high-boost 3 \
+  --frequency 40 \
+  --input-format flac \
+  capture.flac
+```
+
 **Composite video (CVBS) captures**
 
 The `NTSC_CVBS`, `PAL_CVBS`, `MPAL_CVBS` (PAL-M) and `SECAM_CVBS` profiles decode a direct capture of a composite video signal, the port of vhs-decode's `cvbs-decode`: the samples are the video, so there is no FM demodulation, de-emphasis or dropout detection, and the sync, time base correction and output are the tape decoder's. Like the composite tape formats they write a single `.tbc`, at the capture's own sample rate (no resampling).
