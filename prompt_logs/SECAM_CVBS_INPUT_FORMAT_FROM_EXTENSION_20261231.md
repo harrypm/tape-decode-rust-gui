@@ -129,9 +129,23 @@
 - PNGs in the `M:\` A-B folder: `pm5544_1_before`, `pm5544_2_clamp_agc`, `pm5544_3_clamp_agc_and_line_fix` (+ `_left_4x` crops), same three for `ebu`.
 - Open: `--clamp-agc` is still opt-in; the 7 "Unable to determine start of field" warnings at the start of the PM5544 capture remain.
 
+### 2026-12-31 (5)
+
+> That is vastly better, make --clamp-agc logic stock
+
+- Confirmation of the line fix + clamp pictures. Restore point: `AI Notebook\restore-points\tape-decode-rust-cvbs-line-fix-2026-12-31-0b53a6c.{zip,md}` (`git archive` of 0b53a6c, 35 MB).
+- Read as: the per-line clamp on by default for CVBS profiles.
+- Change (commit 8a20b7a): `spec.rs` builds the clamp for every baseband profile unless `--no-clamp-agc` (new) or `--no-auto-sync` (levels as recorded; unclamped as before). `--clamp-agc` still accepted. `--agc-gain-factor` / `--agc-set-gain` no longer require `--clamp-agc`. New request field `no_clamp_agc` (`#[serde(default)]`).
+- Launcher: "Clamp + AGC" starts ticked; unticked passes `--no-clamp-agc`, or `--no-auto-sync` when Fixed levels is ticked. Fixed levels stays disabled while the clamp is ticked (as before).
+- README: CLI help block, the CVBS form paragraph, the clamp paragraph.
+- `verify_clamp_default.sh` on the PM5544 capture, new binary against the one before: default == old `--clamp-agc`; `--clamp-agc` == same; `--no-clamp-agc` == old default; `--no-auto-sync` == old `--no-auto-sync`; `--agc-gain-factor 1.15` (with or without `--clamp-agc`) == old `--clamp-agc --agc-gain-factor 1.15`; all byte-identical. Refused: `--no-clamp-agc` with `--clamp-agc` or a gain option, `--no-auto-sync` with either, and the clamp options on PAL_VHS.
+- Default decode before -> after, back porch drift down the field: PM5544 sd 5.94 -> 0.32 IRE (p-p 27.9 -> 4.1); EBU 3.52 -> 0.33 (20.4 -> 2.0); NES 240p blanking behind the burst 0.60 -> 0.27, picture within 2.3 IRE; synthetic NTSC/PAL/SECAM and PAL 288p within 0.11 IRE.
+- `cargo test --workspace` 58 + 21 passed. `scripts/dev/check_launcher_layout.py` (offscreen, `/usr/bin/python3`, binary on PATH): 31 OK, 0 FAIL, including the two new checks (ticked by default; unticked command).
+- Not yet seen by the user: the launcher with the box ticked by default.
+
 ## Status
 
 - tbc-tools: branch `fix/secam-composite-luma` on the Decode PC (`~/tbc-tools-progressive`) = origin/main ffbec47 + d745b3f (luma roll-off) + 2a523b2 (own-luma guide), both `[skip ci]`; ctest 51/51 on each. Not pushed.
-- Tape Decode Rust: branch `feat/input-format-from-extension` = master 4f967ef + 4de56ec (input format) + c3e731d (CVBS line start at its own levels), `[skip ci]`; on the Decode PC (`~/tape-decode-rust-inputfmt`) and fetched into the Windows repo as a branch. Not pushed.
+- Tape Decode Rust: branch `feat/input-format-from-extension` = master 4f967ef + 4de56ec (input format) + c3e731d (CVBS line start at its own levels) + 8a20b7a (line clamp by default), `[skip ci]`; on the Decode PC (`~/tape-decode-rust-inputfmt`) and fetched into the Windows repo as a branch. Not pushed.
 - Waiting on the user: look at the luma before/after and guide PNGs / a real export; go-ahead to push either repo.
 - No 288p or new SECAM hardware samples yet (user is making them).
