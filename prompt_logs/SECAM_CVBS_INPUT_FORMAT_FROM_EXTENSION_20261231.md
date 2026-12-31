@@ -109,9 +109,29 @@
 - Help text and README updated for `--secam-luma-guide`.
 - PNGs: `*_luma_guide_{noguide,rawguide,ownguide}.png` in the `M:\` A-B folder.
 
+### 2026-12-31 (4)
+
+> on the B/w images there is something wrong with that signal frame decoding wise luma is patchy
+
+> Yeah it is not uniform and there is shifting of the image
+
+- Read as: the PM5544 decode in the PNGs has uneven luma and horizontally displaced lines; find out why and fix it.
+- Both faults are in the luma TBC from Tape Decode Rust, before tbc-tools (`patchy.py`, `patchy2.py`: raw TBC fields as grey PNGs and level statistics).
+- Patchy luma: the capture is AC-coupled and its DC level drifts down each field with the picture content. Back porch within one field: PM5544 28 IRE peak to peak (sd 5.9), EBU 20 IRE (sd 3.6). My decodes were made without `--clamp-agc` (per-line clamp to the back porch, exists already, opt-in; launcher checkbox "Clamp + AGC"). With it: drift sd 0.35 IRE (PM5544), 0.33 (EBU). The ADC does not clip the sync tips (sync depth uniform after the clamp); the -43.5 IRE floor in the unclamped TBC is the u16 output floor.
+- Shifting (`gridshift.py`, `gridrows.py`: centre of the PM5544 vertical grid lines per row, low-passed below the colour block): row shift sd 0.52 samples, up to +2.57; left and right grid lines move together (correlation 0.99), so whole rows are displaced. Only first-field rows, in blocks (48-100, 228-240, 268-296), where the DC level is lowest. `--clamp-agc` does not change it (it runs after the timing is set); nor do `--disable-right-hsync`, `--disable-burst-hsync`, `--ire0-adjust backporch`; `--skip-hsync-refine` and `--right-hand-hsync` are worse.
+- Cause, from temporary debug output in `refine_linelocs_hsync` (`crates/tape-decode/src/decode/field.rs`; `dbg_hsync.py`, `dbg_read.py`, reverted): the refinement crosses each pulse at the field's threshold (-21.4 IRE), then at the line's own porch/sync midpoint, and accepts the second only within 0.5 us (20 samples at 40 MSPS) of the first. The field's levels come from the vertical sync area, 10-20 IRE above these lines; with the line's porch at -20 IRE the threshold cuts the pulse at its top and the two crossings are 21-41 samples apart. The line is marked bad and keeps the pulse detector's start (1-5 input samples off). The second field escaped by luck (19.6 samples at worst).
+- Fix (commit c3e731d on `feat/input-format-from-extension`): `line_start_at_own_levels` - for a baseband profile, a line marked bad is tried again at its own levels (porch and sync tip read behind the detected start, midpoint crossing, levels read again behind the crossing); used only if the pulse depth is within 40% of the field's and the crossing within 1 us of the detected start. Accepted lines and FM profiles untouched. 2 unit tests.
+- Results (`build_own_levels.sh`, `blockshift.py`, `regress_own_levels.sh`):
+  - PM5544: row shift sd 0.522 -> 0.021 samples, worst +2.57 -> +0.04; syncConf 49.9 -> 100.
+  - EBU: grey staircase rows 264-290 shift sd 1.273 -> 0.017 (first rows were 2.8 samples left); bars rows 90-220 0.035 both.
+  - Byte-identical old/new: NES 240p capture (597 fields), synthetic interlaced NTSC (174), PAL (142), SECAM (142).
+  - `cargo test --workspace`: 58 + 21 passed.
+- PNGs in the `M:\` A-B folder: `pm5544_1_before`, `pm5544_2_clamp_agc`, `pm5544_3_clamp_agc_and_line_fix` (+ `_left_4x` crops), same three for `ebu`.
+- Open: `--clamp-agc` is still opt-in; the 7 "Unable to determine start of field" warnings at the start of the PM5544 capture remain.
+
 ## Status
 
 - tbc-tools: branch `fix/secam-composite-luma` on the Decode PC (`~/tbc-tools-progressive`) = origin/main ffbec47 + d745b3f (luma roll-off) + 2a523b2 (own-luma guide), both `[skip ci]`; ctest 51/51 on each. Not pushed.
-- Tape Decode Rust: branch `feat/input-format-from-extension` = master 4f967ef + 4de56ec `[skip ci]`; on the Decode PC (`~/tape-decode-rust-inputfmt`) and fetched into the Windows repo as a branch. Not pushed.
+- Tape Decode Rust: branch `feat/input-format-from-extension` = master 4f967ef + 4de56ec (input format) + c3e731d (CVBS line start at its own levels), `[skip ci]`; on the Decode PC (`~/tape-decode-rust-inputfmt`) and fetched into the Windows repo as a branch. Not pushed.
 - Waiting on the user: look at the luma before/after and guide PNGs / a real export; go-ahead to push either repo.
 - No 288p or new SECAM hardware samples yet (user is making them).
