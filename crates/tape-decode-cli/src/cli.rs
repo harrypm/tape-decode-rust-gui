@@ -16,7 +16,7 @@ use crate::metadata::{
 };
 use crate::os;
 use crate::profiles::{apply_params_file, deserialize_profile, flatten_profile, profile_names};
-use crate::reader::{open_source, DecodeReader, SampleFormat};
+use crate::reader::{open_source, resolve_input_format, DecodeReader, SampleFormat};
 use crate::writer::DecodeWriter;
 use tape_decode::{
     ClampAgc, DecodeProfile, DecodeRequest, DecoderSpec, DropOuts, FieldInfoEntry, FieldOrderAction,
@@ -158,9 +158,9 @@ struct DecodeArgs {
     /// Input sample offset to seek before decoding.
     #[arg(long)]
     offset: Option<u64>,
-    /// Input format.
-    #[arg(long, value_enum, ignore_case = true, default_value = "u8")]
-    input_format: CliSampleFormat,
+    /// Input format. Without it, the one the input file's extension states (.flac, .ldf, .s16, .u16, .r16, .u8, .r8, .s8, .f32), else u8.
+    #[arg(long, value_enum, ignore_case = true)]
+    input_format: Option<CliSampleFormat>,
     /// Allow overwriting outputs.
     #[arg(long)]
     overwrite: bool,
@@ -454,10 +454,11 @@ pub(crate) fn init_logging(debug: bool) {
 /// the composite video signal itself.
 fn run_decode(mut cli: DecodeArgs, cvbs_only: bool) -> Result<()> {
     init_logging(cli.debug);
+    let input_format = resolve_input_format(cli.input_format.map(Into::into), &cli.infile)?;
 
     // A FLAC capture states its RF rate (in kHz-as-Hz) in its header: use it
     // when --frequency is absent, and say so when the two disagree.
-    if matches!(cli.input_format, CliSampleFormat::Flac) && cli.infile.as_os_str() != "-" {
+    if input_format == SampleFormat::Flac && cli.infile.as_os_str() != "-" {
         if let Some(header_mhz) = crate::flac::probe_rf_rate_mhz(&cli.infile) {
             match cli.frequency {
                 None => {
@@ -599,7 +600,7 @@ fn run_decode(mut cli: DecodeArgs, cvbs_only: bool) -> Result<()> {
             .open(&cli.infile)
             .with_context(|| format!("failed to open input {}", cli.infile.display()))?
     };
-    let mut reader = DecodeReader::new(open_source(input_file, cli.input_format.into(), cli.mt_threads)?);
+    let mut reader = DecodeReader::new(open_source(input_file, input_format, cli.mt_threads)?);
     let start_offset = cli.offset.unwrap_or(0);
     // The SECAM servo calibration decodes a bounded stretch first to converge
     // the carrier servo, then seeds the real decode with its trim so it applies

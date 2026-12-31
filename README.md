@@ -106,7 +106,7 @@ Options:
           Input sample offset to seek before decoding
 
       --input-format <INPUT_FORMAT>
-          Input format
+          Input format. Without it, the one the input file's extension states (.flac, .ldf, .s16, .u16, .r16, .u8, .r8, .s8, .f32), else u8
 
           Possible values:
           - u8:    Unsigned 8-bit samples
@@ -115,8 +115,6 @@ Options:
           - u16le: Unsigned little-endian 16-bit samples
           - f32le: Little-endian 32-bit float samples
           - flac:  Mono FLAC stream (decoded to its native bit depth)
-          
-          [default: u8]
 
       --overwrite
           Allow overwriting outputs
@@ -352,7 +350,7 @@ Options:
           Input RF sample rate in MHz; Hz, kHz, MHz, M, and k suffixes are accepted. Defaults to the rate in a FLAC input's header, else 40 MHz
 
       --input-format <INPUT_FORMAT>
-          Input format
+          Input format. Without it, the one the input file's extension states (.flac, .ldf, .s16, .u16, .r16, .u8, .r8, .s8, .f32), else u8
 
           Possible values:
           - u8:    Unsigned 8-bit samples
@@ -361,8 +359,6 @@ Options:
           - u16le: Unsigned little-endian 16-bit samples
           - f32le: Little-endian 32-bit float samples
           - flac:  Mono FLAC stream (decoded to its native bit depth)
-
-          [default: u8]
 
       --overwrite
           Allow overwriting outputs

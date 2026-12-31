@@ -21,7 +21,7 @@ use clap::{ArgGroup, Args, ValueEnum};
 use crate::audio_out::{self, AudioFormat, AudioWriter};
 use crate::cli::{init_logging, parse_frequency, resolve_profile, CliSampleFormat};
 use crate::os;
-use crate::reader::{open_source, DecodeReader};
+use crate::reader::{open_source, resolve_input_format, DecodeReader, SampleFormat};
 use tape_decode::{
     AudioMode, CompanderParams, Demodulated, DropoutMode, EnvelopeDetection, FinishJob, Finished, Finisher,
     FmAudioSystem, HifiRequest, HifiSpec, PostProcessor, Tally, Workspace,
@@ -110,9 +110,9 @@ pub struct HifiDecodeArgs {
     /// Input RF sample rate in MHz; Hz, kHz, MHz, M, and k suffixes are accepted. Defaults to the rate in a FLAC input's header, else 40 MHz.
     #[arg(long, value_parser = parse_frequency)]
     frequency: Option<f64>,
-    /// Input format.
-    #[arg(long, value_enum, ignore_case = true, default_value = "u8")]
-    input_format: CliSampleFormat,
+    /// Input format. Without it, the one the input file's extension states (.flac, .ldf, .s16, .u16, .r16, .u8, .r8, .s8, .f32), else u8.
+    #[arg(long, value_enum, ignore_case = true)]
+    input_format: Option<CliSampleFormat>,
     /// Allow overwriting outputs.
     #[arg(long)]
     overwrite: bool,
@@ -268,7 +268,8 @@ fn seconds_text(seconds: f64) -> String {
 pub fn run(mut args: HifiDecodeArgs) -> Result<()> {
     init_logging(args.debug);
     let from_stdin = args.infile.as_os_str() == "-";
-    if matches!(args.input_format, CliSampleFormat::Flac) && !from_stdin {
+    let input_format = resolve_input_format(args.input_format.map(Into::into), &args.infile)?;
+    if input_format == SampleFormat::Flac && !from_stdin {
         if let Some(header_mhz) = crate::flac::probe_rf_rate_mhz(&args.infile) {
             match args.frequency {
                 None => {
@@ -456,7 +457,7 @@ pub fn run(mut args: HifiDecodeArgs) -> Result<()> {
     } else {
         File::open(&args.infile).with_context(|| format!("failed to open input {}", args.infile.display()))?
     };
-    let mut reader = DecodeReader::new(open_source(input_file, args.input_format.into(), threads)?);
+    let mut reader = DecodeReader::new(open_source(input_file, input_format, threads)?);
 
     let stop = Arc::new(AtomicBool::new(false));
     if args.stop_on_stdin_close {
