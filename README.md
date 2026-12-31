@@ -167,15 +167,16 @@ Options:
           Take a CVBS capture's levels as recorded, with the sync tip at negative full scale, instead of measuring them from each field's sync
 
       --clamp-agc
-          Clamp every line of a CVBS capture to the blanking level and set the gain from the sync pulses
+          Clamp every line of a CVBS capture to the blanking level and set the gain from the sync pulses. A CVBS profile does so by default; --no-clamp-agc turns it off
+
+      --no-clamp-agc
+          Leave the lines of a CVBS capture as captured, without the clamp to the blanking level
 
       --agc-gain-factor <FACTOR>
-          Factor on the gain --clamp-agc sets; above 1 lowers the white level
-          
-          [default: 1]
+          Factor on the gain the line clamp sets; above 1 lowers the white level. [default: 1]
 
       --agc-set-gain <FRACTION>
-          Fix the gain of --clamp-agc: the sync tip to blanking distance as a fraction of the input's full scale
+          Fix the gain of the line clamp: the sync tip to blanking distance as a fraction of the input's full scale
 
       --high-boost <HIGH_BOOST>
           Override the profile's RF high-boost multiplier
@@ -594,7 +595,7 @@ The launcher defaults to guided `tape-decode decode` command creation, builds a 
 - **MT distance size → Auto** (on by default) sizes `--mt-distance-size` from available memory, the thread count, the sample rate, the system's field rate and the input length; hover it to see the working and the estimated peak memory. Untick Auto to set it by hand.
 - **Threads** defaults to the number of physical CPU cores, counting each hyper-threaded core once: on an 18-core / 36-thread i9-7980XE decoding PAL Hi8 for 75 s, 18 threads wrote about 5 % more output than 29 or 36 threads did.
 - Stock decode options: **IRE0 adjust** = Back porch + H-sync (`--ire0-adjust backporch,hsync`), **FM audio notch Q** = Profile default (no flag: Q 1 for Video8, Hi8 and NTSC Betamax Hi-Fi, off for the rest), **Detect chroma track phase** on, **sub-deemphasis** on.
-- **Composite Video (CVBS)** profiles decode a capture of the composite video signal itself. The form then shows the CVBS options, all off by default, in the places of the FM recording ones above: **Clamp + AGC** (`--clamp-agc`) with its **AGC gain factor** (`--agc-gain-factor`), **Fixed levels** (`--no-auto-sync`) and **Right-hand hsync** (`--right-hand-hsync`). See [Usage → Examples](#examples).
+- **Composite Video (CVBS)** profiles decode a capture of the composite video signal itself. The form then shows the CVBS options in the places of the FM recording ones above: **Clamp + AGC** (`--clamp-agc`, on by default; unticked it passes `--no-clamp-agc`) with its **AGC gain factor** (`--agc-gain-factor`), and, off by default, **Fixed levels** (`--no-auto-sync`) and **Right-hand hsync** (`--right-hand-hsync`). See [Usage → Examples](#examples).
 - **Tool → tape-decode cvbs-decode (guided)** builds a `tape-decode cvbs-decode` command from the form for such a capture. It offers the CVBS profiles alone: **Format** is Composite Video (CVBS) and cannot be changed, **System** lists the systems that have one, and a file name sets the system and no other format. **Speed** offers **Baseband** and, for progressive video from a game console or home computer, **240p** (NTSC, PAL-M) or **288p** (PAL, SECAM); a `240p` or `288p` token in the file name selects it, and changing the system keeps it. The decode tool with that format chosen builds `tape-decode decode` with the same profile, which decodes the same.
 - **Tool → tape-decode hifi-decode (HiFi-Decode window)**, also **File → Open HiFi-Decode window**, opens a window laid out like vhs-decode's HiFi-Decode GUI that runs `tape-decode hifi-decode` from its own controls. It takes the capture chosen in the form and reads the format, TV standard and sample rate from its name. The sample format needs no setting: a capture is FLAC by its content, else what its extension says (`.u8` `.r8` `.s8` `.s16` `.u16` `.r16` `.f32`), else unsigned 8-bit.
   - Sections, folded until clicked: input options, format options (VHS, Video8/Hi8, Betamax (β); PAL or NTSC), carrier frequencies and deviations, the expander's and the de-emphasis's time constants on dials, noise reduction, dropout compensation and head switch interpolation, audio mode, sample rate, gain and threads. **Plot** draws the response of the expander's weighting and of the de-emphasis as the dials stand.
@@ -759,7 +760,7 @@ tape-decode cvbs-decode \
 
 - `cvbs-decode` is `decode` for these profiles alone: it takes the same options, writes the same files and refuses a profile of an RF recording. `decode --profile PAL_CVBS` decodes the same.
 - The levels are measured from each field's sync tip and back porch, so the capture's gain and offset do not matter. `--no-auto-sync` takes them as recorded instead, with the sync tip at negative full scale and white near positive full scale.
-- `--clamp-agc` clamps every line to its blanking level and sets each field's gain from its sync depth, for captures whose level drifts or hums. `--agc-gain-factor` scales that gain (above 1 lowers white); `--agc-set-gain` fixes it, as the sync tip to blanking distance in fractions of the input's full scale.
+- Every line is clamped to its blanking level and each field's gain set from its sync depth, by default (`--clamp-agc`): an AC-coupled capture's level drifts down the field with the picture's content, and some captures hum. `--no-clamp-agc` leaves the lines as captured; `--no-auto-sync` does too unless `--clamp-agc` is given with it. `--agc-gain-factor` scales that gain (above 1 lowers white); `--agc-set-gain` fixes it, as the sync tip to blanking distance in fractions of the input's full scale.
 - NTSC lines are locked to the colour burst, which also gives each field its place in the four-field colour sequence (`fieldPhaseID`); `--disable-burst-hsync` leaves them on the sync alone.
 - The right-edge hsync refinement is off for a clean source; `--right-hand-hsync` turns it on for a capture of tape playback.
 - The sidecar's black and white are the standard levels (`--level-adjust` defaults to 0 here, 0.1 on tape profiles).

@@ -723,9 +723,12 @@ class DecodeLauncherWindow(QWidget):
         # Composite Video (CVBS) capture options; a baseband profile shows
         # them in the places of the FM recording options above.
         self.clamp_agc_check = QCheckBox("Clamp + AGC (--clamp-agc)")
+        self.clamp_agc_check.setChecked(True)
         self.clamp_agc_check.setToolTip(
             "Clamp every line to its blanking level and set the gain from the\n"
-            "sync pulses. For captures whose level drifts or hums; CVBS profiles only."
+            "sync pulses, which takes the level drift of an AC-coupled capture\n"
+            "and hum out of the picture. On by default; unticked, the lines stay\n"
+            "as captured (--no-clamp-agc). CVBS profiles only."
         )
         self.agc_gain_factor_spin = QDoubleSpinBox()
         self.agc_gain_factor_spin.setRange(0.10, 4.00)
@@ -1436,7 +1439,10 @@ class DecodeLauncherWindow(QWidget):
                 if abs(gain_factor - 1.0) > 1e-9:
                     args += ["--agc-gain-factor", f"{gain_factor:.2f}"]
             elif self.no_auto_sync_check.isChecked():
+                # fixed levels take the capture as recorded, unclamped
                 args.append("--no-auto-sync")
+            else:
+                args.append("--no-clamp-agc")
             if self.right_hand_hsync_check.isChecked():
                 args.append("--right-hand-hsync")
         else:

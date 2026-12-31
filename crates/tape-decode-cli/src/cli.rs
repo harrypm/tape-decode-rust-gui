@@ -210,16 +210,19 @@ struct DecodeArgs {
     )]
     ire0_adjust: Option<Vec<CliIre0AdjustMode>>,
     /// Take a CVBS capture's levels as recorded, with the sync tip at negative full scale, instead of measuring them from each field's sync.
-    #[arg(long, conflicts_with = "clamp_agc")]
+    #[arg(long, conflicts_with_all = ["clamp_agc", "agc_gain_factor", "agc_set_gain"])]
     no_auto_sync: bool,
-    /// Clamp every line of a CVBS capture to the blanking level and set the gain from the sync pulses.
+    /// Clamp every line of a CVBS capture to the blanking level and set the gain from the sync pulses. A CVBS profile does so by default; --no-clamp-agc turns it off.
     #[arg(long)]
     clamp_agc: bool,
-    /// Factor on the gain --clamp-agc sets; above 1 lowers the white level.
-    #[arg(long, value_name = "FACTOR", default_value_t = 1.0, requires = "clamp_agc")]
-    agc_gain_factor: f32,
-    /// Fix the gain of --clamp-agc: the sync tip to blanking distance as a fraction of the input's full scale.
-    #[arg(long, value_name = "FRACTION", requires = "clamp_agc")]
+    /// Leave the lines of a CVBS capture as captured, without the clamp to the blanking level.
+    #[arg(long, conflicts_with_all = ["clamp_agc", "agc_gain_factor", "agc_set_gain"])]
+    no_clamp_agc: bool,
+    /// Factor on the gain the line clamp sets; above 1 lowers the white level. [default: 1]
+    #[arg(long, value_name = "FACTOR")]
+    agc_gain_factor: Option<f32>,
+    /// Fix the gain of the line clamp: the sync tip to blanking distance as a fraction of the input's full scale.
+    #[arg(long, value_name = "FRACTION")]
     agc_set_gain: Option<f32>,
     /// Override the profile's RF high-boost multiplier.
     #[arg(long)]
@@ -537,8 +540,9 @@ fn run_decode(mut cli: DecodeArgs, cvbs_only: bool) -> Result<()> {
             }
         },
         baseband_fixed_levels: cli.no_auto_sync,
-        clamp_agc: cli.clamp_agc.then_some(ClampAgc {
-            gain_factor: cli.agc_gain_factor,
+        no_clamp_agc: cli.no_clamp_agc,
+        clamp_agc: (cli.clamp_agc || cli.agc_gain_factor.is_some() || cli.agc_set_gain.is_some()).then_some(ClampAgc {
+            gain_factor: cli.agc_gain_factor.unwrap_or(1.0),
             sync_depth: cli.agc_set_gain,
         }),
         rf_detect_chroma_track_phase: cli.detect_chroma_track_phase,

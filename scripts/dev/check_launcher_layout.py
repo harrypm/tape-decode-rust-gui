@@ -106,6 +106,8 @@ def snapshot() -> dict[int, tuple[str, int, int, int, int]]:
 pump(1.5)
 baseline = snapshot()
 selector = window.profile_selector
+# The CVBS line clamp is on as the form opens.
+print("OK: clamp + AGC ticked by default" if window.clamp_agc_check.isChecked() else "FAIL: clamp + AGC is not ticked by default")
 
 
 def pick(combo, text: str) -> None:
@@ -129,6 +131,7 @@ steps = [
         "PAL Composite Video (baseband)",
         lambda: pick(selector.format_combo, "Composite Video (CVBS)"),
     ),
+    ("CVBS clamp + AGC unticked", lambda: window.clamp_agc_check.setChecked(False)),
     ("CVBS clamp + AGC ticked", lambda: window.clamp_agc_check.setChecked(True)),
     (
         "file-name detection",
@@ -194,6 +197,25 @@ command_ok = (
     and built[-1] == "/x/Video_RF_VHS_SP_NTSC_20msps_12_bit.u8"
 )
 print("OK: cvbs-decode command" if command_ok else f"FAIL: cvbs-decode command is {built}")
+
+# Unticked, the clamp is turned off by name; with fixed levels, those say it.
+window.clamp_agc_check.setChecked(False)
+pump(0.5)
+unclamped = window._build_command(window._selected_tool(), strict=True)
+window.no_auto_sync_check.setChecked(True)
+pump(0.5)
+fixed = window._build_command(window._selected_tool(), strict=True)
+window.no_auto_sync_check.setChecked(False)
+window.clamp_agc_check.setChecked(True)
+pump(0.5)
+unclamped_ok = (
+    "--no-clamp-agc" in unclamped
+    and not {"--clamp-agc", "--no-auto-sync", "--agc-gain-factor"} & set(unclamped)
+    and "--no-auto-sync" in fixed
+    and not {"--clamp-agc", "--no-clamp-agc"} & set(fixed)
+    and "--clamp-agc" in window._build_command(window._selected_tool(), strict=True)
+)
+print("OK: clamp + AGC unticked" if unclamped_ok else f"FAIL: unclamped command is {unclamped}, fixed levels {fixed}")
 
 # The tool offers the CVBS profiles alone: one format, not to be changed, the
 # systems that have one, and a file name sets the system and no other format.

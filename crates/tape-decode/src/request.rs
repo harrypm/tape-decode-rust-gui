@@ -460,9 +460,15 @@ pub struct DecodeRequest {
     /// Take a baseband capture's levels as recorded, at the profile's
     /// nominal ones, instead of measuring them on each field's sync.
     pub baseband_fixed_levels: bool,
-    /// Clamp every line of a baseband capture to the blanking level and set
-    /// the gain from the sync pulses.
+    /// The gain of a baseband capture's line clamp, when it is asked for by
+    /// name or its gain is set. Without it a baseband capture is clamped at
+    /// the gain measured on each field, unless its levels are fixed
+    /// (`baseband_fixed_levels`) or the clamp is turned off (`no_clamp_agc`).
     pub clamp_agc: Option<ClampAgc>,
+    /// Leave a baseband capture's lines as the TBC resampled them, without
+    /// the clamp to the blanking level.
+    #[serde(default)]
+    pub no_clamp_agc: bool,
     pub rf_detect_chroma_track_phase: bool,
     pub rf_enable_color_killer: bool,
     pub rf_disable_burst_hsync: bool,

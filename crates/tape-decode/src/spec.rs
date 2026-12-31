@@ -308,12 +308,30 @@ impl DecoderSpec {
         {
             bail!("a progressive (240p, 288p) profile finds each field from its own vertical sync and writes the fields in turn: --fallback-vsync, --relaxed-line0, --field-order-confidence and --field-order-action do not apply");
         }
-        let clamp_agc = request
-            .clamp_agc
+        if !baseband && request.clamp_agc.is_some() {
+            bail!("--clamp-agc and its gain options apply to baseband (CVBS) profiles only");
+        }
+        if !baseband && request.no_clamp_agc {
+            bail!("--no-clamp-agc applies to baseband (CVBS) profiles only");
+        }
+        if request.no_clamp_agc && request.clamp_agc.is_some() {
+            bail!("--no-clamp-agc turns off the clamp that --clamp-agc and its gain options set");
+        }
+        // A baseband capture's lines are clamped to the blanking level
+        // unless told otherwise: an AC-coupled capture's level sags and
+        // recovers with the picture's content, tens of IRE within a field
+        // on a test card. Fixed levels take the capture as recorded, so the
+        // clamp is theirs only when asked for.
+        let clamp_request = match request.clamp_agc {
+            _ if !baseband || request.no_clamp_agc => None,
+            Some(agc) => Some(agc),
+            None => (!request.baseband_fixed_levels).then_some(crate::request::ClampAgc {
+                gain_factor: 1.0,
+                sync_depth: None,
+            }),
+        };
+        let clamp_agc = clamp_request
             .map(|agc| -> Result<ClampAgcGain> {
-                if !baseband {
-                    bail!("--clamp-agc applies to baseband (CVBS) profiles only");
-                }
                 if !(agc.gain_factor.is_finite() && agc.gain_factor > 0.0) {
                     bail!("--agc-gain-factor must be a positive factor");
                 }
