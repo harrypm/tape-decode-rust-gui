@@ -78,3 +78,10 @@ Comparison set (crops, videos, README): `M:\Decode\240p-288p Samples\SECAM A-B-C
 - A boost shaped to the measured sideband loss instead of the one-pole band.
 - The slow U offset some 15 samples after an edge, which the boost does not remove.
 - Launcher control for the boost (Extra arguments works).
+
+## Merge (2027-01-01)
+
+> Merge current code into master
+
+- The fork's master fast-forwarded from d0112a9 to this branch (no merge commit). Pushing master starts no workflow (they run on workflow_dispatch and v* tags only).
+- Not yet tried by the user on their own capture.
