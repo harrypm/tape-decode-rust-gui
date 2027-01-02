@@ -19,8 +19,13 @@ _SYSTEM_ALIASES = {
     "MPAL": "MPAL",
     "PALN": "NLINHA",
     "NTSCJ": "NTSC",
-    "NTSC443": "NTSC",
+    "NTSC443": "NTSC443",
+    "PAL60": "PAL60",
 }
+# NTSC 4.43 and PAL60 are what a multi-standard VCR plays an NTSC tape as, and
+# have CVBS profiles alone: with a tape format they name the tape's NTSC
+# recording.
+_PLAYBACK_SYSTEMS = {"NTSC443": "NTSC", "PAL60": "NTSC"}
 _FORMAT_ALIASES = {
     "SVHS": "SVHS",
     "SUPERVHS": "SVHS",
@@ -73,6 +78,8 @@ class Detection:
 def _tokens(stem: str) -> list[str]:
     # β stands for Beta in names such as βmax, βcam, Super β or Betamax (β).
     stem = stem.replace("β", "BETA").replace("Β", "BETA")
+    # NTSC 4.43 is written with its carrier's decimal point: NTSC_4.43, NTSC-4.43.
+    stem = re.sub(r"(?i)(?<![A-Z0-9])(NTSC)[\s_.-]*4[.,_]?43(?![A-Z0-9])", r"\g<1>443", stem)
     raw = [t for t in re.split(r"[^A-Z0-9]+", stem.upper()) if t]
     # Join split spellings: S-VHS, U-Matic, Hi-8, Video 8, Type C, Super Beta.
     joined: list[str] = []
@@ -128,8 +135,10 @@ def detect_profile(stem: str, profiles: Sequence[str], current: str = "") -> Opt
         return None
 
     cur_sys, cur_fmt, _ = split_profile_name(current) if current in known else ("", "", "")
-    system = system or cur_sys
     fmt = fmt or cur_fmt
+    if system in _PLAYBACK_SYSTEMS and fmt and (system, fmt) not in {(s, f) for s, f, _ in parts}:
+        system = _PLAYBACK_SYSTEMS[system]
+    system = system or cur_sys
     if not system or not fmt:
         return None
 
@@ -149,6 +158,8 @@ SYSTEM_LABELS = {
     "SECAM": "SECAM",
     "MESECAM": "MESECAM",
     "MPAL": "PAL-M",
+    "PAL60": "PAL60",
+    "NTSC443": "NTSC 4.43",
     "NLINHA": "N-Linha",
     "405": "405-line",
     "819": "819-line",
@@ -193,7 +204,7 @@ EQUIVALENT_SPEEDS = {"240P": "288P", "288P": "240P"}
 
 
 # Systems on 525-line, 59.94 Hz timing; every other system runs 50 fields/s.
-SYSTEMS_525 = {"NTSC", "MPAL", "NLINHA"}
+SYSTEMS_525 = {"NTSC", "MPAL", "NLINHA", "PAL60", "NTSC443"}
 
 
 def field_rate_hz(system: str) -> float:
