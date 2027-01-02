@@ -21,7 +21,8 @@ for its format, Start decodes its audio in the tab to the file
 It checks that every text is drawn whole: no text of any tab in a rectangle
 lower than its font or narrower than itself, and each tab's name with all its
 ink, in front and behind. And the menus: the Help menu's entries and the
-pages they open, and the View menu's themes.
+pages they open, the View menu's themes, and the tape-decode commands the
+Help menu lists from the binary, each opening that command's help.
 
 Last it checks the Log tab and the transport: a started command runs with its
 output there, colour sequences taken out and a returned line replaced; Pause
@@ -544,7 +545,7 @@ for action in help_menu.actions() if help_menu is not None else []:
 decode_launcher.QDesktopServices = desktop
 help_ok = (
     menus == ["&File", "&Update", "&View", "&Help"]
-    and entries == ["Tape Decode wiki", "tbc-tools wiki", "README"]
+    and entries == ["Tape Decode wiki", "tbc-tools wiki", "README", "", "tape-decode commands"]
     and opened
     == [
         "https://github.com/harrypm/tape-decode-rust-gui/wiki",
@@ -560,6 +561,38 @@ themes = [action.text() for action in view_menu.actions()] if view_menu is not N
 ticked = [action.text() for action in view_menu.actions() if action.isChecked()] if view_menu is not None else []
 view_ok = themes == ["System", "Light", "Dark"] and len(ticked) == 1
 print("OK: View offers System, Light and Dark" if view_ok else f"FAIL: View menu ({themes}, ticked {ticked})")
+
+# Help > tape-decode commands lists the commands of the binary the launcher
+# runs, as its own help names them, and each opens that command's help.
+help_menu.aboutToShow.emit()
+pump(0.5)
+listed = [action.text() for action in window.commands_menu.actions() if action.text() and not action.text().endswith("…")]
+expected = [
+    name
+    for name, _summary in decode_launcher.tape_decode_commands(decode_launcher.tape_decode_help())
+]
+decode_entry = next((action for action in window.commands_menu.actions() if action.text() == "decode"), None)
+if decode_entry is not None:
+    decode_entry.trigger()
+    pump(0.5)
+reference = window._command_reference
+reference_text = reference.text_view.toPlainText() if reference is not None else ""
+commands_ok = (
+    listed == expected
+    and {"decode", "cvbs-decode", "hifi-decode", "list-profiles"} <= set(listed)
+    and reference is not None
+    and reference.isVisible()
+    and reference.command_list.currentItem().text() == "decode"
+    and "Usage:" in reference_text
+    and "decode" in reference_text.split("Usage:", 1)[1].splitlines()[0]
+)
+if reference is not None:
+    reference.close()
+print(
+    "OK: Help lists tape-decode's commands, each opening its help"
+    if commands_ok
+    else f"FAIL: tape-decode commands ({listed} vs {expected}, reference {reference_text[:80]!r})"
+)
 
 # Start starts the tab's decode with the video decode, or neither. With Decode
 # with the video unticked it starts the tab's decode alone on that tab, and

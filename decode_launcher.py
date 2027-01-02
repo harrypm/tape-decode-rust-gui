@@ -53,6 +53,8 @@ from decode_runtime import (
     flattened_is_composite,
     flattened_profile,
     resolve_tape_decode_prefix,
+    tape_decode_commands,
+    tape_decode_help,
 )
 
 # Before any PyQt6 import: Qt reads its search paths when it is loaded.
@@ -64,6 +66,7 @@ try:
         QAction,
         QColor,
         QDesktopServices,
+        QFontDatabase,
         QGuiApplication,
         QIcon,
         QKeySequence,
@@ -80,12 +83,16 @@ try:
         QHBoxLayout,
         QLabel,
         QLineEdit,
+        QListWidget,
+        QListWidgetItem,
         QMenuBar,
         QMessageBox,
+        QPlainTextEdit,
         QProxyStyle,
         QPushButton,
         QSizePolicy,
         QSpinBox,
+        QSplitter,
         QStackedWidget,
         QStyle,
         QStyleFactory,
@@ -684,6 +691,114 @@ class ProfileSelector(QWidget):
             self.speed_combo.setEnabled(self.isEnabled() and self.speed_combo.count() > 1)
 
 
+class CommandReferenceWindow(QWidget):
+    """The help of tape-decode and of each of its commands, as the binary the
+    launcher runs prints it: every build shows its own commands and options."""
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent, Qt.WindowType.Window)
+        self.setWindowTitle("tape-decode command reference")
+        self.resize(1000, 680)
+        # The help read so far, by command; "" is tape-decode's own.
+        self._texts: dict[str, str] = {}
+        self._commands: list[tuple[str, str]] = []
+
+        self.command_list = QListWidget()
+        self.text_view = QPlainTextEdit()
+        self.text_view.setReadOnly(True)
+        self.text_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.text_view.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        self.binary_label = QLabel("")
+        self.binary_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        copy_button = QPushButton("Copy")
+        copy_button.setToolTip("Copy the help shown.")
+        copy_all_button = QPushButton("Copy all")
+        copy_all_button.setToolTip(
+            "Copy the help of tape-decode and of every command,\n"
+            "each under the command line that prints it."
+        )
+
+        splitter = QSplitter()
+        splitter.addWidget(self.command_list)
+        splitter.addWidget(self.text_view)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([190, 810])
+        bottom = QHBoxLayout()
+        bottom.addWidget(self.binary_label, 1)
+        bottom.addWidget(copy_button)
+        bottom.addWidget(copy_all_button)
+        layout = QVBoxLayout(self)
+        layout.addWidget(splitter, 1)
+        layout.addLayout(bottom)
+
+        self.command_list.currentRowChanged.connect(self._show_row)
+        copy_button.clicked.connect(
+            lambda: QGuiApplication.clipboard().setText(self.text_view.toPlainText())
+        )
+        copy_all_button.clicked.connect(self._copy_all)
+
+    def commands(self) -> list[tuple[str, str]]:
+        """tape-decode's (command, summary) pairs, read from its help the
+        first time they are asked for."""
+        if "" not in self._texts:
+            text = tape_decode_help()
+            self._commands = tape_decode_commands(text)
+            self._texts[""] = text
+            self.command_list.clear()
+            overview = QListWidgetItem("tape-decode")
+            overview.setData(Qt.ItemDataRole.UserRole, "")
+            overview.setToolTip("tape-decode --help: the commands")
+            self.command_list.addItem(overview)
+            for name, summary in self._commands:
+                item = QListWidgetItem(name)
+                item.setData(Qt.ItemDataRole.UserRole, name)
+                item.setToolTip(summary)
+                self.command_list.addItem(item)
+            self.binary_label.setText(f"From {resolve_tape_decode_prefix()[0]}")
+        return self._commands
+
+    def show_command(self, command: str) -> None:
+        """Bring the window up on a command's help, "" for tape-decode's own."""
+        try:
+            self.commands()
+        except Exception as exc:
+            QMessageBox.critical(
+                self.parentWidget(), "tape-decode command reference", f"tape-decode's help could not be read:\n{exc}"
+            )
+            return
+        names = [""] + [name for name, _summary in self._commands]
+        self.command_list.setCurrentRow(names.index(command) if command in names else 0)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _help(self, command: str) -> str:
+        if command not in self._texts:
+            self._texts[command] = tape_decode_help(command)
+        return self._texts[command]
+
+    def _show_row(self, row: int) -> None:
+        item = self.command_list.item(row)
+        if item is None:
+            return
+        command = item.data(Qt.ItemDataRole.UserRole)
+        try:
+            self.text_view.setPlainText(self._help(command))
+        except Exception as exc:
+            self.text_view.setPlainText(f"tape-decode {command} --help could not be read:\n{exc}")
+
+    def _copy_all(self) -> None:
+        parts = []
+        for command in [""] + [name for name, _summary in self._commands]:
+            line = " ".join(part for part in ("tape-decode", command, "--help") if part)
+            try:
+                text = self._help(command)
+            except Exception as exc:
+                text = f"(could not be read: {exc})"
+            parts.append(f"$ {line}\n\n{text.rstrip()}\n")
+        QGuiApplication.clipboard().setText("\n".join(parts))
+
+
 class DecodeLauncherWindow(QWidget):
     _update_result = pyqtSignal(bool, object, str)
 
@@ -691,6 +806,9 @@ class DecodeLauncherWindow(QWidget):
         super().__init__()
         self._tools = TOOLS
         self._hifi_window = None
+        # The tape-decode command reference, made the first time it is asked for.
+        self._command_reference: Optional[CommandReferenceWindow] = None
+        self._commands_menu_filled = False
         self._settings = QSettings("decode-rust-gui", "decode-rust-gui")
         self._theme = self._settings.value(THEME_SETTING_KEY, THEME_DEFAULT, type=str)
         if self._theme not in THEME_CHOICES:
@@ -1122,8 +1240,43 @@ class DecodeLauncherWindow(QWidget):
             link.triggered.connect(lambda _checked=False, url=url: QDesktopServices.openUrl(QUrl(url)))
             help_menu.addAction(link)
         help_menu.setToolTipsVisible(True)
+        help_menu.addSeparator()
+        # tape-decode's commands, from the help of the binary the launcher
+        # runs, so each build lists its own: filled when the Help menu opens.
+        self.commands_menu = help_menu.addMenu("tape-decode commands")
+        self.commands_menu.setToolTipsVisible(True)
+        help_menu.aboutToShow.connect(self._fill_commands_menu)
         return bar
 
+    def _reference(self) -> CommandReferenceWindow:
+        if self._command_reference is None:
+            self._command_reference = CommandReferenceWindow(self)
+        return self._command_reference
+
+    def _fill_commands_menu(self) -> None:
+        """Fill the tape-decode commands submenu once. A binary that cannot be
+        run leaves an entry saying why, and is asked again at the next opening."""
+        if self._commands_menu_filled:
+            return
+        menu = self.commands_menu
+        menu.clear()
+        try:
+            commands = self._reference().commands()
+        except Exception as exc:
+            failed = menu.addAction("tape-decode could not be run…")
+            failed.triggered.connect(
+                lambda _checked=False, why=str(exc): QMessageBox.critical(self, "tape-decode commands", why)
+            )
+            return
+        overview = menu.addAction("Command reference…")
+        overview.setToolTip("tape-decode --help and the help of every command")
+        overview.triggered.connect(lambda: self._reference().show_command(""))
+        menu.addSeparator()
+        for name, summary in commands:
+            action = menu.addAction(name)
+            action.setToolTip(summary)
+            action.triggered.connect(lambda _checked=False, name=name: self._reference().show_command(name))
+        self._commands_menu_filled = True
 
     def _sync_theme_actions(self) -> None:
         """Tick the View menu entry of the theme in use, and only that one."""

@@ -15,7 +15,8 @@ passthrough). Proves the PyInstaller bundle is self-contained:
    of the bundle.
 3. The bundled Rust `tape-decode` binary resolves and runs `list-profiles`,
    proving the decoder binary is packaged and executable, and has the
-   `cvbs-decode` command the Tool list runs.
+   `cvbs-decode` command the Tool list runs. Its help lists its commands
+   and each command's help reads: the Help menu's command reference.
 4. CVBS single-output profile detection works through the bundled binary
    (`write-profile --out -`): CVBS format profiles (SMPTE Type C,
    Quadruplex, and the direct-composite SECAM variants -- single combined
@@ -130,6 +131,25 @@ def run_selftest() -> int:
             failures.append(f"tape-decode has no cvbs-decode command: {asked.stderr.strip()[-200:]}")
     except Exception as exc:  # noqa: BLE001
         failures.append(f"tape-decode binary: {exc}")
+
+    # 3a) The Help menu's command reference reads the bundled binary's help:
+    #     it lists the commands the Tool list runs, and each command's help reads.
+    try:
+        from decode_runtime import tape_decode_commands, tape_decode_help
+
+        listed = [name for name, _summary in tape_decode_commands(tape_decode_help(timeout_seconds=30))]
+        missing = [
+            name
+            for name in ("decode", "cvbs-decode", "hifi-decode", "list-profiles", "compare", "write-profile")
+            if name not in listed
+        ]
+        if missing:
+            failures.append(f"command reference: tape-decode --help does not list {', '.join(missing)} (got {listed})")
+        for name in listed:
+            if "Usage:" not in tape_decode_help(name, timeout_seconds=30):
+                failures.append(f"command reference: tape-decode {name} --help has no usage line")
+    except Exception as exc:  # noqa: BLE001
+        failures.append(f"command reference: {exc}")
 
     # 4) CVBS single-output profile detection via the bundled binary.
     try:

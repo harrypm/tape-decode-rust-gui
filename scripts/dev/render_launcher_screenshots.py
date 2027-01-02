@@ -6,6 +6,9 @@ docs/images/:
 - launcher-dark.png: a VHS NTSC LP capture detected from its file name;
 - launcher-format-dark.png: the Format dropdown open on βmax;
 - launcher-update-menu-dark.png: the Update menu open;
+- launcher-view-menu-dark.png: the View menu open on its themes;
+- launcher-command-reference-dark.png: Help > tape-decode commands >
+  decode, the command reference on decode's help;
 - launcher-cvbs-dark.png: the cvbs-decode tool on a PAL CVBS capture;
 - launcher-hifi-window-dark.png: the HiFi-Decode window on a VHS PAL HiFi
   capture, its expander controls open.
@@ -101,6 +104,21 @@ image = with_popup(menu, bar.mapTo(window, corner))
 menu.hide()
 image.save(str(args.out / "launcher-update-menu-dark.png"))
 
+view = next(action for action in bar.actions() if action.text() == "&View")
+corner = bar.actionGeometry(view).bottomLeft()
+menu = view.menu()
+menu.popup(bar.mapToGlobal(corner))
+pump(0.5)
+image = with_popup(menu, bar.mapTo(window, corner))
+menu.hide()
+image.save(str(args.out / "launcher-view-menu-dark.png"))
+
+reference = window._reference()
+reference.show_command("decode")
+pump(1.0)
+reference.grab().save(str(args.out / "launcher-command-reference-dark.png"))
+reference.close()
+
 window.input_edit.setText("/captures/Camcorder_out_cvbs_pal_16-bit_17.9msps.flac")
 window.tool_combo.setCurrentIndex(
     [tool.subcommand for tool in decode_launcher.TOOLS].index("cvbs-decode")
@@ -147,6 +165,7 @@ window.grab().save(str(args.out / "launcher-log-tab-dark.png"))
 
 print(
     f"wrote {args.out}/launcher-dark.png, launcher-format-dark.png, "
-    "launcher-update-menu-dark.png, launcher-cvbs-dark.png, launcher-hifi-window-dark.png, "
+    "launcher-update-menu-dark.png, launcher-view-menu-dark.png, launcher-command-reference-dark.png, "
+    "launcher-cvbs-dark.png, launcher-hifi-window-dark.png, "
     "launcher-hifi-tab-dark.png, launcher-log-tab-dark.png"
 )

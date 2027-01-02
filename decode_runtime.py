@@ -493,6 +493,46 @@ def list_profiles(timeout_seconds: int = 20) -> list[str]:
     return [line.strip() for line in completed.stdout.splitlines() if line.strip()]
 
 
+def tape_decode_help(command: str = "", timeout_seconds: int = 20) -> str:
+    """The help tape-decode prints: its own without a command, else that
+    command's long help. Read from the binary, so it is that build's own."""
+    args = [command, "--help"] if command else ["--help"]
+    completed = subprocess.run(
+        build_tape_decode_command(args),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout_seconds,
+        check=False,
+        env=child_environment(),
+    )
+    if completed.returncode != 0:
+        raise RuntimeError(completed.stderr.strip() or f"tape-decode {' '.join(args)} failed")
+    return completed.stdout
+
+
+def tape_decode_commands(help_text: str) -> list[tuple[str, str]]:
+    """The (command, summary) pairs of the Commands section of tape-decode's
+    own help, without the help command. A command's line is indented two
+    spaces; a summary wrapped onto further lines is indented deeper."""
+    commands: list[tuple[str, str]] = []
+    lines = iter(help_text.splitlines())
+    for line in lines:
+        if line.strip() == "Commands:":
+            break
+    for line in lines:
+        if not line.strip():
+            break
+        if line.startswith("   ") and commands:
+            name, summary = commands[-1]
+            commands[-1] = (name, f"{summary} {line.strip()}")
+            continue
+        name, _, summary = line.strip().partition(" ")
+        commands.append((name, summary.strip()))
+    return [(name, summary) for name, summary in commands if name != "help"]
+
+
 def flattened_profile(
     profile: str,
     params_file: Optional[str] = None,
