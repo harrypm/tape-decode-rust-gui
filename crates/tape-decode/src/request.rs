@@ -185,6 +185,14 @@ pub struct SysParams {
     pub nonlinear_deviation: Option<f32>,
 }
 
+impl SysParams {
+    /// A 525-line system carrying its colour on the 625-line systems' 4.43
+    /// MHz subcarrier (PAL60, NTSC 4.43) instead of System M's 3.58 MHz one.
+    pub fn is_525_line_443(&self) -> bool {
+        self.frame_lines == LineSystem::Line525 && self.fsc_mhz > 4.0
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DecoderParams {

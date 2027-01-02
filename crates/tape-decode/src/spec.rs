@@ -63,6 +63,9 @@ fn ire0_adjust_windows(sys_params: &SysParams, tbc_sample_rate: f64) -> Result<I
 pub(crate) enum CompositeBurst {
     /// One phase, half a subcarrier cycle on from line to line.
     Ntsc,
+    /// One phase on a subcarrier that turns by other than half a cycle from
+    /// line to line (NTSC 4.43: 281.78 cycles a 525 line).
+    Ntsc443,
     /// Swinging between two phases line by line.
     Pal,
 }
@@ -362,11 +365,14 @@ impl DecoderSpec {
             request.rf_ire0_adjust
         };
         // System M, 525-line NTSC-M and PAL-M alike, sets black up 7.5 IRE
-        // above blanking; NTSC-J and the other standards keep it at 0 IRE.
-        let black_ire = if sys_params.frame_lines == LineSystem::Line525 && !request.ntscj {
-            7.5
-        } else {
-            0.0
+        // above blanking, and so does NTSC 4.43, System M's picture on a 4.43
+        // MHz subcarrier. NTSC-J, PAL60 (PAL's colour and levels on 525-line
+        // timing) and the other standards keep it at 0 IRE.
+        let black_ire = match (sys_params.frame_lines, sys_params.color_system) {
+            (LineSystem::Line525, _) if request.ntscj => 0.0,
+            (LineSystem::Line525, ColorSystem::Pal) if sys_params.is_525_line_443() => 0.0,
+            (LineSystem::Line525, _) => 7.5,
+            _ => 0.0,
         };
         // SECAM direct-composite: a SECAM colour system with no carrier
         // multiplication whose declared chroma carrier is the SECAM block
@@ -442,6 +448,12 @@ impl DecoderSpec {
         let fieldlen =
             sys_params.outlinelen * *sys_params.field_lines.iter().max().unwrap() as usize;
         let burst_area = burst_area(sys_params.color_burst_us, tbc_sample_rate);
+        // NTSC-M's subcarrier turns half a cycle a line (227.5 cycles), which
+        // brings every other line's burst back to one phase of the output's
+        // samples; NTSC 4.43's turns 281.78 cycles, and no line's burst keeps
+        // a place on them.
+        let half_cycle_per_line =
+            ((sys_params.fsc_mhz * sys_params.line_period).fract() - 0.5).abs() < 0.01;
         // The burst lock reads each line as far past the burst window as the
         // window sits from the line start.
         if burst_area.0 + burst_area.1 > sys_params.outlinelen {
@@ -1039,7 +1051,8 @@ impl DecoderSpec {
             rf_disable_burst_hsync,
             composite_burst: match sys_params.color_system {
                 _ if !baseband || rf_disable_burst_hsync => None,
-                ColorSystem::Ntsc => Some(CompositeBurst::Ntsc),
+                ColorSystem::Ntsc if half_cycle_per_line => Some(CompositeBurst::Ntsc),
+                ColorSystem::Ntsc => Some(CompositeBurst::Ntsc443),
                 ColorSystem::Pal => Some(CompositeBurst::Pal),
                 ColorSystem::Secam | ColorSystem::Monochrome => None,
             },

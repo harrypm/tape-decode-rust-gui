@@ -209,6 +209,31 @@
       "base": "MPAL"
     }
   },
+  "NTSC443_CVBS": {
+    "format": {
+      "base": "CVBS",
+      "decoder_params": {
+        "color_under_carrier": 4433618.75,
+        "video_lpf_freq": 14000000.0
+      }
+    },
+    "sys_params": {
+      "base": "NTSC443"
+    }
+  },
+  "NTSC443_CVBS_240P": {
+    "format": {
+      "base": "CVBS",
+      "decoder_params": {
+        "color_under_carrier": 4433618.75,
+        "video_lpf_freq": 14000000.0
+      }
+    },
+    "sys_params": {
+      "base": "NTSC443",
+      "progressive": true
+    }
+  },
   "NTSC_BETAMAX": {
     "format": {
       "base": "BETAMAX",
@@ -563,6 +588,31 @@
       "burst_abs_ref": 4100.0,
       "hz_ire": 8571.42857142857,
       "ire0": 4542857.142857143
+    }
+  },
+  "PAL60_CVBS": {
+    "format": {
+      "base": "CVBS",
+      "decoder_params": {
+        "color_under_carrier": 4433618.75,
+        "video_lpf_freq": 14000000.0
+      }
+    },
+    "sys_params": {
+      "base": "PAL60"
+    }
+  },
+  "PAL60_CVBS_240P": {
+    "format": {
+      "base": "CVBS",
+      "decoder_params": {
+        "color_under_carrier": 4433618.75,
+        "video_lpf_freq": 14000000.0
+      }
+    },
+    "sys_params": {
+      "base": "PAL60",
+      "progressive": true
     }
   },
   "PAL_BETAMAX": {

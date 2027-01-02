@@ -132,14 +132,18 @@ pub(crate) fn parse_profile_flags(name: &str) -> (&str, &str) {
     (system, format)
 }
 
-/// The system name of a profile's line standard and colour system, in the
-/// spelling profile names use (`PAL`, `NTSC`, `MPAL`, `SECAM`, `405`, `819`).
-/// Monochrome profiles take their line standard's usual system.
+/// The system name of a profile's line standard, colour system and
+/// subcarrier, in the spelling profile names use (`PAL`, `NTSC`, `MPAL`,
+/// `PAL60`, `NTSC443`, `SECAM`, `405`, `819`). Monochrome profiles take their
+/// line standard's usual system.
 pub(crate) fn system_name(sys_params: &SysParams) -> &'static str {
+    let on_443 = sys_params.is_525_line_443();
     match (sys_params.frame_lines, sys_params.color_system) {
         (LineSystem::Line405, _) => "405",
         (LineSystem::Line819, _) => "819",
+        (LineSystem::Line525, ColorSystem::Pal) if on_443 => "PAL60",
         (LineSystem::Line525, ColorSystem::Pal) => "MPAL",
+        (LineSystem::Line525, ColorSystem::Ntsc) if on_443 => "NTSC443",
         (LineSystem::Line525, _) => "NTSC",
         (LineSystem::Line625, ColorSystem::Secam) => "SECAM",
         (LineSystem::Line625, _) => "PAL",
@@ -261,6 +265,29 @@ mod tests {
         // The progressive variants leave the format alone; scanType carries them.
         assert_eq!(parse_profile_flags("NTSC_CVBS_240P"), ("NTSC", "CVBS"));
         assert_eq!(parse_profile_flags("SECAM_CVBS_288P"), ("SECAM", "CVBS"));
+        // The 525-line systems on a 4.43 MHz subcarrier.
+        assert_eq!(parse_profile_flags("PAL60_CVBS"), ("PAL60", "CVBS"));
+        assert_eq!(parse_profile_flags("NTSC443_CVBS_240P"), ("NTSC443", "CVBS"));
+    }
+
+    #[test]
+    fn system_name_tells_the_443_systems_from_system_m() {
+        // A profile file's system comes from its parameters: the subcarrier
+        // tells PAL60 from PAL-M and NTSC 4.43 from NTSC.
+        for (profile, system) in [
+            ("NTSC_CVBS", "NTSC"),
+            ("NTSC443_CVBS", "NTSC443"),
+            ("MPAL_CVBS", "MPAL"),
+            ("PAL60_CVBS_240P", "PAL60"),
+            ("PAL_CVBS", "PAL"),
+            ("SECAM_CVBS", "SECAM"),
+            ("NTSC_VHS", "NTSC"),
+        ] {
+            let value = crate::profiles::flatten_profile(Some(profile), None).expect("embedded profile");
+            let decode_profile =
+                crate::profiles::deserialize_profile(value, profile).expect("valid profile");
+            assert_eq!(system_name(&decode_profile.sys_params), system, "{profile}");
+        }
     }
 
     #[test]

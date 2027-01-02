@@ -960,21 +960,24 @@ fn move_lines_by_burst(field: &mut DecodedField, moves: &[(usize, f32)], others:
     }
 }
 
-/// Steadies the lines of a composite PAL field by its color burst, which
-/// times a line far more finely than its sync edge does in noise. The burst
-/// swings between two phases line by line and the subcarrier slips against
-/// the output's samples by a constant each line; twice the burst phase less
-/// twice that slip is free of both, and the same on every line of a source
-/// whose subcarrier holds to its sync. Each line with a burst is moved by
-/// its departure from the median of its neighbours, which follows a
-/// subcarrier that wanders against the sync and steps at a recorder's head
-/// switch without taking either for the lines' timing. A field whose
-/// departures are too scattered to be timing is left on its sync.
-fn steady_by_composite_burst(field: &mut DecodedField, spec: &DecoderSpec) {
+/// Steadies the lines of a composite field whose subcarrier does not keep a
+/// place on the output's samples (PAL, NTSC 4.43) by its color burst, which
+/// times a line far more finely than its sync edge does in noise. The
+/// subcarrier slips against the output's samples by a constant each line.
+/// A PAL burst also swings between two phases line by line: twice its phase
+/// less twice the slip is free of both. An NTSC 4.43 burst keeps one phase:
+/// its phase less the subcarrier's whole turn from line to line is free of
+/// it. Either is the same on every line of a source whose subcarrier holds
+/// to its sync. Each line with a burst is moved by its departure from the
+/// median of its neighbours, which follows a subcarrier that wanders against
+/// the sync and steps at a recorder's head switch without taking either for
+/// the lines' timing. A field whose departures are too scattered to be
+/// timing is left on its sync.
+fn steady_by_composite_burst(field: &mut DecodedField, spec: &DecoderSpec, burst: CompositeBurst) {
     // Lines either side of a line whose bursts give its trend.
     const TREND_HALF_WINDOW: usize = 16;
-    // Least mean resultant length of the doubled departures' phasors for
-    // them to be timing rather than noise.
+    // Least mean resultant length of the departures' phasors for them to be
+    // timing rather than noise.
     const MIN_COHERENCE: f32 = 0.5;
     // Median absolute deviations beyond the field's median departure at
     // which a line's burst is not taken.
@@ -987,24 +990,45 @@ fn steady_by_composite_burst(field: &mut DecodedField, spec: &DecoderSpec) {
     let slip =
         (spec.sys_fsc_mhz * spec.sys_line_period - field.outlinelen as f64 / 4.0) as f32 * 360.0;
     let wrap = |degrees: f32| (degrees + 180.0).rem_euclid(360.0) - 180.0;
-    let doubled: Vec<f32> = bursts
-        .iter()
-        .map(|&(_, row, phase)| 2.0 * (phase + slip * row as f32))
-        .collect();
-    // Each line's departure from its neighbours' trend, in doubled degrees:
-    // the trend is the median of the neighbours' phases about their mean
-    // direction, which no burst lost to a dropout turns.
-    let departures: Vec<f32> = (0..doubled.len())
+    // Each line's burst phase with the line-to-line turn taken out, and the
+    // degrees of it that are one output sample of timing: a cycle is four
+    // samples, and a doubled phase turns twice as far.
+    let (aligned, degrees_per_sample): (Vec<f32>, f32) = match burst {
+        CompositeBurst::Pal => (
+            bursts
+                .iter()
+                .map(|&(_, row, phase)| 2.0 * (phase + slip * row as f32))
+                .collect(),
+            180.0,
+        ),
+        CompositeBurst::Ntsc443 => {
+            // The quarter-cycle samples' own turn over a line's whole
+            // samples, which with the slip makes the subcarrier's turn.
+            let sample_turn = 90.0 * (field.outlinelen % 4) as f32;
+            (
+                bursts
+                    .iter()
+                    .map(|&(_, row, phase)| wrap(phase + (slip + sample_turn) * row as f32))
+                    .collect(),
+                90.0,
+            )
+        }
+        CompositeBurst::Ntsc => unreachable!("NTSC-M lines are locked to the burst, not steadied"),
+    };
+    // Each line's departure from its neighbours' trend, in the aligned
+    // phase's degrees: the trend is the median of the neighbours' phases
+    // about their mean direction, which no burst lost to a dropout turns.
+    let departures: Vec<f32> = (0..aligned.len())
         .map(|at| {
-            let window = &doubled[at.saturating_sub(TREND_HALF_WINDOW)
-                ..(at + TREND_HALF_WINDOW + 1).min(doubled.len())];
+            let window = &aligned[at.saturating_sub(TREND_HALF_WINDOW)
+                ..(at + TREND_HALF_WINDOW + 1).min(aligned.len())];
             let (cos, sin) = window.iter().fold((0.0f32, 0.0f32), |(cos, sin), &phase| {
                 let (phase_sin, phase_cos) = phase.to_radians().sin_cos();
                 (cos + phase_cos, sin + phase_sin)
             });
             let mean = sin.atan2(cos).to_degrees();
             let mut about_mean: Vec<f32> = window.iter().map(|&phase| wrap(phase - mean)).collect();
-            wrap(doubled[at] - mean - median_from_values(&mut about_mean))
+            wrap(aligned[at] - mean - median_from_values(&mut about_mean))
         })
         .collect();
     let (cos, sin) = departures
@@ -1024,12 +1048,11 @@ fn steady_by_composite_burst(field: &mut DecodedField, spec: &DecoderSpec) {
         *size = (*size - median).abs();
     }
     let limit = median + OUTLIER_MADS * median_from_values(&mut sizes);
-    // A cycle is four output samples, and the departures are doubled.
     let moves: Vec<(usize, f32)> = bursts
         .iter()
         .zip(departures)
         .filter(|&(_, departure)| departure.abs() <= limit)
-        .map(|(&(line, ..), departure)| (line, departure / 180.0))
+        .map(|(&(line, ..), departure)| (line, departure / degrees_per_sample))
         .collect();
     move_lines_by_burst(field, &moves, 0.0);
 }
@@ -1289,9 +1312,7 @@ pub(crate) fn predecode_field_from_rawdecode(
                 }
                 match spec.composite_burst {
                     Some(CompositeBurst::Ntsc) => lock_composite_burst(&mut pending_field, spec),
-                    Some(CompositeBurst::Pal) => {
-                        steady_by_composite_burst(&mut pending_field, spec)
-                    }
+                    Some(burst) => steady_by_composite_burst(&mut pending_field, spec, burst),
                     None => {}
                 }
                 NextField::At(nextfield)
