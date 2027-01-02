@@ -20,8 +20,8 @@ for its format, Start decodes its audio in the tab to the file
 
 It checks that every text is drawn whole: no text of any tab in a rectangle
 lower than its font or narrower than itself, and each tab's name with all its
-ink, in front and behind. And the Help menu: its entries and the pages they
-open.
+ink, in front and behind. And the menus: the Help menu's entries and the
+pages they open, and the View menu's themes.
 
 Last it checks the Log tab and the transport: a started command runs with its
 output there, colour sequences taken out and a returned line replaced; Pause
@@ -74,7 +74,7 @@ from PyQt6.QtWidgets import (  # noqa: E402
 
 app = QApplication(sys.argv)
 # The launcher's own style and colours: what a text is given to be drawn in is the style's.
-decode_launcher._apply_fusion_dark_mode(app)
+decode_launcher.apply_theme(app, decode_launcher.THEME_DARK)
 window = decode_launcher.DecodeLauncherWindow()
 window.show()
 
@@ -543,7 +543,7 @@ for action in help_menu.actions() if help_menu is not None else []:
     action.trigger()
 decode_launcher.QDesktopServices = desktop
 help_ok = (
-    menus == ["&File", "&Update", "&Help"]
+    menus == ["&File", "&Update", "&View", "&Help"]
     and entries == ["Tape Decode wiki", "tbc-tools wiki", "README"]
     and opened
     == [
@@ -553,6 +553,13 @@ help_ok = (
     ]
 )
 print("OK: Help opens the wikis and the README" if help_ok else f"FAIL: Help menu ({menus}, {entries}, {opened})")
+
+# View offers the three themes, one ticked.
+view_menu = next((menu for menu in window.findChildren(QMenu) if menu.title() == "&View"), None)
+themes = [action.text() for action in view_menu.actions()] if view_menu is not None else []
+ticked = [action.text() for action in view_menu.actions() if action.isChecked()] if view_menu is not None else []
+view_ok = themes == ["System", "Light", "Dark"] and len(ticked) == 1
+print("OK: View offers System, Light and Dark" if view_ok else f"FAIL: View menu ({themes}, ticked {ticked})")
 
 # Start starts the tab's decode with the video decode, or neither. With Decode
 # with the video unticked it starts the tab's decode alone on that tab, and

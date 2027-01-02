@@ -60,7 +60,15 @@ isolate_qt_environment()
 
 try:
     from PyQt6.QtCore import QEvent, QFileInfo, QSettings, Qt, QTimer, QUrl, pyqtSignal
-    from PyQt6.QtGui import QAction, QColor, QDesktopServices, QIcon, QKeySequence, QPalette
+    from PyQt6.QtGui import (
+        QAction,
+        QColor,
+        QDesktopServices,
+        QGuiApplication,
+        QIcon,
+        QKeySequence,
+        QPalette,
+    )
     from PyQt6.QtWidgets import (
         QApplication,
         QCheckBox,
@@ -171,6 +179,67 @@ STATUS_WIDEST = "Finished with exit code 0 after 99 h 59 min 59 s, 9999999 field
 
 INPUT_FORMATS = ["u8", "s8", "s16le", "u16le", "f32le", "flac"]
 DEFAULT_PROFILE = "PAL_VHS"
+
+# The View menu's themes, kept in QSettings. System takes the OS colour
+# scheme, and dark where the OS does not say; Dark is the stock theme.
+THEME_SETTING_KEY = "view/theme"
+THEME_SYSTEM = "system"
+THEME_LIGHT = "light"
+THEME_DARK = "dark"
+THEME_CHOICES = (THEME_SYSTEM, THEME_LIGHT, THEME_DARK)
+THEME_DEFAULT = THEME_DARK
+
+
+def stock_dark_palette() -> QPalette:
+    """The stock dark Fusion palette: neutral greys, blue selection."""
+    palette = QPalette()
+    palette.setColor(QPalette.ColorRole.Window, QColor(53, 53, 53))
+    palette.setColor(QPalette.ColorRole.WindowText, QColor(255, 255, 255))
+    palette.setColor(QPalette.ColorRole.Base, QColor(25, 25, 25))
+    palette.setColor(QPalette.ColorRole.AlternateBase, QColor(64, 64, 64))
+    palette.setColor(QPalette.ColorRole.ToolTipBase, QColor(53, 53, 53))
+    palette.setColor(QPalette.ColorRole.ToolTipText, QColor(255, 255, 255))
+    palette.setColor(QPalette.ColorRole.Text, QColor(255, 255, 255))
+    palette.setColor(QPalette.ColorRole.Button, QColor(53, 53, 53))
+    palette.setColor(QPalette.ColorRole.ButtonText, QColor(255, 255, 255))
+    palette.setColor(QPalette.ColorRole.BrightText, QColor(0xFF, 0x55, 0x55))
+    palette.setColor(QPalette.ColorRole.Highlight, QColor(42, 130, 218))
+    palette.setColor(QPalette.ColorRole.HighlightedText, QColor(255, 255, 255))
+    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, QColor(160, 160, 160))
+    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text, QColor(160, 160, 160))
+    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, QColor(160, 160, 160))
+    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Highlight, QColor(80, 80, 80))
+    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.HighlightedText, QColor(255, 255, 255))
+    return palette
+
+
+def stock_light_palette() -> QPalette:
+    """The stock light Fusion palette, with the roles of the dark one."""
+    palette = QPalette()
+    palette.setColor(QPalette.ColorRole.Window, QColor(239, 239, 239))
+    palette.setColor(QPalette.ColorRole.WindowText, QColor(0, 0, 0))
+    palette.setColor(QPalette.ColorRole.Base, QColor(255, 255, 255))
+    palette.setColor(QPalette.ColorRole.AlternateBase, QColor(245, 245, 245))
+    palette.setColor(QPalette.ColorRole.ToolTipBase, QColor(255, 255, 255))
+    palette.setColor(QPalette.ColorRole.ToolTipText, QColor(0, 0, 0))
+    palette.setColor(QPalette.ColorRole.Text, QColor(0, 0, 0))
+    palette.setColor(QPalette.ColorRole.Button, QColor(239, 239, 239))
+    palette.setColor(QPalette.ColorRole.ButtonText, QColor(0, 0, 0))
+    palette.setColor(QPalette.ColorRole.BrightText, QColor(0xFF, 0x55, 0x55))
+    palette.setColor(QPalette.ColorRole.Highlight, QColor(42, 130, 218))
+    palette.setColor(QPalette.ColorRole.HighlightedText, QColor(255, 255, 255))
+    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, QColor(120, 120, 120))
+    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text, QColor(120, 120, 120))
+    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, QColor(120, 120, 120))
+    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Highlight, QColor(200, 200, 200))
+    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.HighlightedText, QColor(0, 0, 0))
+    return palette
+
+
+def system_prefers_dark_theme() -> bool:
+    """Whether the OS colour scheme is dark; one it does not report counts as dark."""
+    return QGuiApplication.styleHints().colorScheme() != Qt.ColorScheme.Light
+
 
 # UI labels for the microarchitecture selector. Keep the first entry as the
 # empty "Auto" choice so the QComboBox `currentIndex` 0 stays the safe default.
@@ -623,6 +692,11 @@ class DecodeLauncherWindow(QWidget):
         self._tools = TOOLS
         self._hifi_window = None
         self._settings = QSettings("decode-rust-gui", "decode-rust-gui")
+        self._theme = self._settings.value(THEME_SETTING_KEY, THEME_DEFAULT, type=str)
+        if self._theme not in THEME_CHOICES:
+            self._theme = THEME_DEFAULT
+        # System follows the OS colour scheme while the launcher runs.
+        QGuiApplication.styleHints().colorSchemeChanged.connect(self._on_color_scheme_changed)
         self._update_result.connect(self._on_update_result)
         self.resize(860, 360)
 
@@ -1024,6 +1098,22 @@ class DecodeLauncherWindow(QWidget):
         releases.triggered.connect(lambda: QDesktopServices.openUrl(QUrl(decode_update.RELEASES_PAGE)))
         update_menu.addAction(releases)
 
+        view_menu = bar.addMenu("&View")
+        self._theme_group_actions = []
+        for label, theme_value in (
+            ("System", THEME_SYSTEM),
+            ("Light", THEME_LIGHT),
+            ("Dark", THEME_DARK),
+        ):
+            action = QAction(label, self)
+            action.setCheckable(True)
+            action.setChecked(theme_value == self._theme)
+            action.triggered.connect(lambda _checked=False, tv=theme_value: self._set_theme(tv))
+            view_menu.addAction(action)
+            self._theme_group_actions.append((action, theme_value))
+        # Only one theme action checked at a time; sync on change.
+        view_menu.aboutToShow.connect(self._sync_theme_actions)
+
         help_menu = bar.addMenu("&Help")
         for label, url in HELP_LINKS:
             link = QAction(label, self)
@@ -1033,6 +1123,23 @@ class DecodeLauncherWindow(QWidget):
             help_menu.addAction(link)
         help_menu.setToolTipsVisible(True)
         return bar
+
+
+    def _sync_theme_actions(self) -> None:
+        """Tick the View menu entry of the theme in use, and only that one."""
+        for action, theme_value in self._theme_group_actions:
+            action.setChecked(theme_value == self._theme)
+
+    def _set_theme(self, theme: str) -> None:
+        """Switch to a View menu theme and keep the choice for the next start."""
+        self._theme = theme
+        self._settings.setValue(THEME_SETTING_KEY, theme)
+        apply_theme(QApplication.instance(), theme)
+        self._sync_theme_actions()
+
+    def _on_color_scheme_changed(self, _scheme) -> None:
+        if self._theme == THEME_SYSTEM:
+            apply_theme(QApplication.instance(), THEME_SYSTEM)
 
     def _open_params_json(self) -> None:
         self.use_params_file_check.setChecked(True)
@@ -2166,32 +2273,67 @@ class WholeTextStyle(QProxyStyle):
         return rect
 
 
-def _apply_fusion_dark_mode(app: QApplication) -> None:
-    # Without Fusion the proxy stands on the platform's own style.
-    app.setStyle(WholeTextStyle(QStyleFactory.create("Fusion")))
+def apply_theme(app: QApplication, theme: str) -> None:
+    """Give the application the stock palette of a View menu theme:
+    THEME_SYSTEM, THEME_LIGHT or THEME_DARK.
 
-    role = QPalette.ColorRole if hasattr(QPalette, "ColorRole") else QPalette
-    group = QPalette.ColorGroup if hasattr(QPalette, "ColorGroup") else QPalette
+    The style is set once; switching the theme changes the palette, the
+    colour scheme asked of the platform and the style sheet."""
+    if not app.property("wholeTextStyle"):
+        # Without Fusion the proxy stands on the platform's own style.
+        app.setStyle(WholeTextStyle(QStyleFactory.create("Fusion")))
+        app.setProperty("wholeTextStyle", True)
 
-    palette = QPalette()
-    palette.setColor(role.Window, QColor(53, 53, 53))
-    palette.setColor(role.WindowText, QColor(225, 225, 225))
-    palette.setColor(role.Base, QColor(35, 35, 35))
-    palette.setColor(role.AlternateBase, QColor(53, 53, 53))
-    palette.setColor(role.ToolTipBase, QColor(30, 30, 30))
-    palette.setColor(role.ToolTipText, QColor(225, 225, 225))
-    palette.setColor(role.Text, QColor(225, 225, 225))
-    palette.setColor(role.Button, QColor(53, 53, 53))
-    palette.setColor(role.ButtonText, QColor(225, 225, 225))
-    palette.setColor(role.BrightText, QColor(255, 80, 80))
-    palette.setColor(role.Highlight, QColor(42, 130, 218))
-    palette.setColor(role.HighlightedText, QColor(20, 20, 20))
-    palette.setColor(group.Disabled, role.Text, QColor(120, 120, 120))
-    palette.setColor(group.Disabled, role.ButtonText, QColor(120, 120, 120))
-    palette.setColor(group.Disabled, role.WindowText, QColor(120, 120, 120))
+    # Dark and Light ask the platform for their scheme, which it uses for the
+    # window frames (Qt 6.8 and later). A scheme asked for is what the style
+    # hints report, so System withdraws it before it reads the OS's.
+    hints = app.styleHints()
+    ask_scheme = getattr(hints, "setColorScheme", None)
+    if theme == THEME_SYSTEM:
+        if ask_scheme:
+            ask_scheme(Qt.ColorScheme.Unknown)
+        dark = system_prefers_dark_theme()
+    else:
+        dark = theme == THEME_DARK
+        if ask_scheme:
+            ask_scheme(Qt.ColorScheme.Dark if dark else Qt.ColorScheme.Light)
+
+    # Input text, placeholders and selected text stay readable on their
+    # background whatever the palette gives them.
+    role = QPalette.ColorRole
+    palette = stock_dark_palette() if dark else stock_light_palette()
+    base = palette.color(role.Base).lightnessF()
+    dark_base = base < 0.5
+    if abs(base - palette.color(role.Text).lightnessF()) < 0.45:
+        palette.setColor(role.Text, QColor(0xF5, 0xF7, 0xFA) if dark_base else QColor(0x16, 0x18, 0x1C))
+    if abs(base - palette.color(role.PlaceholderText).lightnessF()) < 0.2:
+        palette.setColor(
+            role.PlaceholderText, QColor(0xD0, 0xD4, 0xD9) if dark_base else QColor(0x5F, 0x63, 0x68)
+        )
+    highlight = palette.color(role.Highlight).lightnessF()
+    if abs(highlight - palette.color(role.HighlightedText).lightnessF()) < 0.45:
+        palette.setColor(
+            role.HighlightedText, QColor(0xF5, 0xF7, 0xFA) if highlight < 0.5 else QColor(0x20, 0x21, 0x24)
+        )
+    disabled = QPalette.ColorGroup.Disabled
+    palette.setColor(disabled, role.Text, QColor(0xAA, 0xAF, 0xB5) if dark_base else QColor(0x6B, 0x72, 0x80))
+    palette.setColor(
+        disabled, role.PlaceholderText, QColor(0x8D, 0x93, 0x99) if dark_base else QColor(0x9A, 0xA0, 0xA6)
+    )
     app.setPalette(palette)
+
+    # Setting the style sheet polishes every widget again, which carries the
+    # palette to the widgets already shown: those the style sheet polished
+    # keep their old colours through a palette change alone. Tooltips take
+    # their own palette from the platform, so theirs are set here.
     app.setStyleSheet(
-        "QToolTip { color: #e1e1e1; background-color: #2b2b2b; border: 1px solid #4a4a4a; }"
+        "QLineEdit, QTextEdit, QPlainTextEdit {"
+        " color: palette(text);"
+        " selection-color: palette(highlighted-text);"
+        " selection-background-color: palette(highlight); }"
+        f"QToolTip {{ color: {palette.color(role.ToolTipText).name()};"
+        f" background-color: {palette.color(role.ToolTipBase).name()};"
+        f" border: 1px solid {'#4a4a4a' if dark else '#a0a0a0'}; }}"
     )
 
 
@@ -2204,7 +2346,14 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     app = QApplication(sys.argv)
     _apply_linux_app_identity()
-    _apply_fusion_dark_mode(app)
+    # Read the saved theme and apply it before the window is created, so it
+    # is in place from the first frame. The window re-reads the same setting
+    # for its View menu.
+    _settings = QSettings("decode-rust-gui", "decode-rust-gui")
+    _theme = _settings.value(THEME_SETTING_KEY, THEME_DEFAULT, type=str)
+    if _theme not in THEME_CHOICES:
+        _theme = THEME_DEFAULT
+    apply_theme(app, _theme)
     window = DecodeLauncherWindow()
 
     # Set window + app icon for taskbar/dock/titlebar on all platforms.

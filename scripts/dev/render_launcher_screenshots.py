@@ -47,7 +47,7 @@ decode_launcher.VERSION = args.version
 args.out.mkdir(parents=True, exist_ok=True)
 
 app = QApplication(sys.argv)
-decode_launcher._apply_fusion_dark_mode(app)
+decode_launcher.apply_theme(app, decode_launcher.THEME_DARK)
 window = decode_launcher.DecodeLauncherWindow()
 window.show()
 
